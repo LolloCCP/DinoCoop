@@ -8,7 +8,7 @@ namespace DinoCoop
     [BepInPlugin("lollo.dino.coop", "DINO Co-op", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string Version = "0.3.1";
+        public const string Version = "0.4.0";
         public static ManualLogSource Log;
 
         void Awake()
