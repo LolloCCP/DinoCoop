@@ -21,8 +21,9 @@
   <ItemGroup>
     <Reference Include="BepInEx" HintPath="$(GameDir)\BepInEx\core\BepInEx.dll" Private="false" />
     <Reference Include="0Harmony" HintPath="$(GameDir)\BepInEx\core\0Harmony.dll" Private="false" />
-    <!-- publicized so we can drive UIInputHandler's private jobs and fields -->
-    <Reference Include="DNO.Main" HintPath="$(Managed)\DNO.Main.dll" Publicize="true" Private="false" />
+    <!-- publicized so we can drive UIInputHandler's private jobs and fields; DOTS marks systems like
+         ConstructionSystem [CompilerGenerated], which the publicizer skips unless told otherwise -->
+    <Reference Include="DNO.Main" HintPath="$(Managed)\DNO.Main.dll" Publicize="true" PublicizeCompilerGenerated="true" Private="false" />
     <Reference Include="Unity.Entities" HintPath="$(Managed)\Unity.Entities.dll" Private="false" />
     <Reference Include="Unity.Entities.Hybrid" HintPath="$(Managed)\Unity.Entities.Hybrid.dll" Private="false" />
     <Reference Include="Unity.Collections" HintPath="$(Managed)\Unity.Collections.dll" Private="false" />

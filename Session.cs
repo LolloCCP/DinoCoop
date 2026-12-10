@@ -57,8 +57,9 @@ namespace DinoCoop
         public static bool CamOverride;            // true on ticks that execute a command batch
         public static bool FrameRuns;
 
-        static int Me => Net.IsHost ? 0 : 1;
+        public static int Me => Net.IsHost ? 0 : 1;
         static int _activePlayer;
+        public static int ActivePlayer => _activePlayer; // whose commands and input the sim used last
         static readonly Dictionary<int, TickInput>[] _in = { new Dictionary<int, TickInput>(), new Dictionary<int, TickInput>() };
         static readonly Queue<TickInput>[] _queue = { new Queue<TickInput>(), new Queue<TickInput>() };
         static readonly Dictionary<int, ulong>[] _hashes = { new Dictionary<int, ulong>(), new Dictionary<int, ulong>() };

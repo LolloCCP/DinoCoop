@@ -1,4 +1,5 @@
 using System.IO;
+using Components;
 using Components.RawComponents;
 using Systems.GameStateSystems.InputHandle;
 using Unity.Entities;
@@ -66,13 +67,50 @@ namespace DinoCoop
             }
         }
 
-        // The scripted partner: speeds the game up and back down through the replicated command path.
+        // The scripted partner: speeds the game up and back down through the replicated command path,
+        // and picks up a building and drags its ghost around (ticks 100-200) while this PC stays idle.
         public static TickInput PartnerInput(int tick)
         {
             var t = new TickInput();
             if (tick == 300) t.Cmds.Add(new Cmd { Type = (int)SystemCommandType.TimeControl, Param = (int)TimeScaleTaskType.SecondSpeed });
             if (tick == 600) t.Cmds.Add(new Cmd { Type = (int)SystemCommandType.TimeControl, Param = (int)TimeScaleTaskType.FirstSpeed });
+            if (tick == 100 && (_building = PickBuilding()) >= 0)
+                t.Cmds.Add(new Cmd { Type = (int)SystemCommandType.ConstructionSelectBuilding, Param = _building });
+            if (_building >= 0 && tick > 100 && tick <= 200 && tick % 10 == 0)
+            {
+                t.Snap.groundPosition = new Unity.Mathematics.float2(tick - 150, 20);
+                t.Cmds.Add(new Cmd { Type = (int)SystemCommandType.ConstructionMove });
+            }
+            if (tick == 150 || tick == 210) Log($"tick {tick} ghosts host {Build.OwnedCount(0)} partner {Build.OwnedCount(1)}");
             return t;
+        }
+
+        static int _building = -1;
+
+        // a plain building: not a farm, wall, trap or placement-restricted one
+        static int PickBuilding()
+        {
+            var em = Session.World.EntityManager;
+            var q = em.CreateEntityQuery(ComponentType.ReadOnly<Components.SingletonComponents.PrefabsMapSingleton>());
+            var map = em.GetComponentObject<Components.SingletonComponents.PrefabsMapSingleton>(q.GetSingletonEntity()).prefabsMap;
+            using (var keys = map.GetKeyArray(Unity.Collections.Allocator.Temp))
+            {
+                var sorted = keys.ToArray();
+                System.Array.Sort(sorted);
+                foreach (int k in sorted)
+                {
+                    var e = map[k];
+                    if (em.HasComponent<BuildingBase>(e) && em.HasComponent<PriceBase>(e) && !em.HasComponent<Farm>(e) &&
+                        !em.HasComponent<SectionBuilding>(e) && !em.HasComponent<TrapTag>(e) && !em.HasComponent<WallMerge>(e) &&
+                        !em.GetComponentData<BuildingBase>(e).value.Value.HasPlacementRestriction)
+                    {
+                        Log("partner builds object " + k);
+                        return k;
+                    }
+                }
+            }
+            Log("no plain building found");
+            return -1;
         }
     }
 }
