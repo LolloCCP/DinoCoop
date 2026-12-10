@@ -1,0 +1,267 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using Components;
+using Components.SingletonComponents;
+using Systems.InputSystems;
+using Unity.Entities;
+using Unity.Mathematics;
+using Unity.Transforms;
+using UnityEngine;
+using Utility.EnumsStorage;
+
+namespace DinoCoop
+{
+    public struct Cmd { public int Type, Param; }
+
+    // Entity reference that survives the trip to the other PC (Entity indices diverge between peers).
+    public struct Target { public byte Kind; public int Id; public float3 Pos; } // 0 none, 1 coop id, 2 exact position
+
+    public struct CamSnap
+    {
+        public bool Valid;
+        public Vector3 Pos;
+        public Quaternion Rot;
+        public float Fov, Aspect;
+        public int W, H;
+    }
+
+    public sealed class TickInput
+    {
+        public readonly List<Cmd> Cmds = new List<Cmd>();
+        public PlayerInputState Snap;
+        public Target Ray;
+        public CamSnap Cam;
+    }
+
+    // Frame-locked deterministic lockstep: frame k runs only once both players' inputs for tick k are known.
+    // Local commands are scheduled Delay ticks ahead so the network round trip is hidden.
+    public static class Session
+    {
+        public const int Delay = 3;
+        public const int HashEvery = 30;
+        public static int TickRate = 30;
+        public static bool Active;
+        public static int Tick;
+        public static uint Seed;
+        public static string Desync;
+        public static string Message = "";
+        public static float WaitingSince = -1;
+
+        public static PlayerInputState LocalInput; // this PC's real mouse/keyboard
+        public static PlayerInputState Shared;     // the input every sim system sees, identical on both PCs
+        public static CamSnap SharedCam;
+        public static bool CamOverride;            // true on ticks that execute a command batch
+        public static bool FrameRuns;
+
+        static int Me => Net.IsHost ? 0 : 1;
+        static int _activePlayer;
+        static readonly Dictionary<int, TickInput>[] _in = { new Dictionary<int, TickInput>(), new Dictionary<int, TickInput>() };
+        static readonly Queue<TickInput>[] _queue = { new Queue<TickInput>(), new Queue<TickInput>() };
+        static readonly Dictionary<int, ulong>[] _hashes = { new Dictionary<int, ulong>(), new Dictionary<int, ulong>() };
+        static int _savedFrameRate, _savedVSync;
+        static EntityQuery _timeQuery, _runningQuery;
+
+        public static World World => World.DefaultGameObjectInjectionWorld;
+
+        // ---------- start / stop ----------
+
+        static bool InGame()
+        {
+            var w = World;
+            if (w == null) return false;
+            if (_runningQuery == default) _runningQuery = w.EntityManager.CreateEntityQuery(ComponentType.ReadOnly<GameRunningSingleton>());
+            return !_runningQuery.IsEmptyIgnoreFilter;
+        }
+
+        public static string CanHost()
+        {
+            if (!Net.IsHost) return "Only the host starts the game";
+            if (!Net.Ready) return "No partner in the lobby yet";
+            if (!InGame()) return "Start or load a mission first";
+            return null;
+        }
+
+        // A shared save is loading: run with frozen time, constant RNG and no player input until the
+        // loaded game's first frame, then start lockstep there. Both PCs therefore start identically.
+        public static bool Armed;
+
+        public static void Arm(uint seed, int rate)
+        {
+            Stop("loading shared save");
+            Seed = seed;
+            TickRate = rate;
+            Armed = true;
+            Message = "Loading the host's game...";
+        }
+
+        static void Begin()
+        {
+            Armed = false;
+            Ids.Reset(World.EntityManager);
+            foreach (var d in _in) d.Clear();
+            foreach (var q in _queue) q.Clear();
+            foreach (var h in _hashes) h.Clear();
+            for (int t = 0; t < Delay; t++)
+                for (int p = 0; p < 2; p++)
+                    _in[p][t] = new TickInput(); // identical empty prefix on both PCs
+            Tick = 0;
+            _activePlayer = 0;
+            Shared = default;
+            Desync = null;
+            WaitingSince = -1;
+            _savedFrameRate = Application.targetFrameRate;
+            _savedVSync = QualitySettings.vSyncCount;
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = TickRate;
+            Active = true;
+            Message = "Co-op running";
+            Plugin.Log.LogInfo($"Lockstep started seed={Seed} rate={TickRate} host={Net.IsHost}");
+        }
+
+        public static void Stop(string reason, bool notify = false)
+        {
+            Armed = false; // never leave the clock frozen
+            if (!Active) return;
+            if (notify) Proto.SendStop(reason);
+            Active = false;
+            Application.targetFrameRate = _savedFrameRate;
+            QualitySettings.vSyncCount = _savedVSync;
+            PlayerInputSystem.PlayerInputState = LocalInput;
+            Message = "Co-op stopped: " + reason;
+            Plugin.Log.LogInfo(Message);
+        }
+
+        // ---------- per-frame ----------
+
+        // Called at the start of InitializationSystemGroup. false = skip this frame's simulation.
+        public static bool BeginFrame()
+        {
+            CamOverride = false;
+            if (Armed)
+            {
+                if (InGame()) Begin();
+                else { Reseed(0); return FrameRuns = true; }
+            }
+            if (!Active) return FrameRuns = true;
+            Net.Pump();
+            float t0 = Time.realtimeSinceStartup;
+            while (!_in[0].ContainsKey(Tick) || !_in[1].ContainsKey(Tick))
+            {
+                if (Time.realtimeSinceStartup - t0 > 0.02f || !Active)
+                {
+                    if (WaitingSince < 0) WaitingSince = Time.realtimeSinceStartup;
+                    return FrameRuns = false;
+                }
+                Thread.Sleep(1);
+                Net.Pump();
+            }
+            WaitingSince = -1;
+            Reseed(0x9E3779B9u);
+            return FrameRuns = true;
+        }
+
+        // MonoBehaviours consume UnityEngine.Random between groups differently on each PC.
+        public static void Reseed(uint salt) => UnityEngine.Random.InitState((int)(Seed ^ salt ^ ((uint)Tick * 2654435761u)));
+
+        public static float SpeedMultiplier()
+        {
+            var w = World;
+            if (w == null) return 1f;
+            if (_timeQuery == default) _timeQuery = w.EntityManager.CreateEntityQuery(ComponentType.ReadOnly<CurrentSessionTimeSingleton>());
+            if (_timeQuery.IsEmptyIgnoreFilter) return 1f;
+            switch (_timeQuery.GetSingleton<CurrentSessionTimeSingleton>().timeSpeed)
+            {
+                case TimeSpeed.FirstSpeed: return 1f;
+                case TimeSpeed.SecondSpeed: return 2f;
+                case TimeSpeed.ThirdSpeed: return 4f;
+                default: return 0f;
+            }
+        }
+
+        public static float UnscaledDt() => Active ? 1f / TickRate : Armed ? 0f : Time.unscaledDeltaTime;
+
+        // Called from the UIInputHandler replacement: send this PC's commands, pick what runs this tick.
+        public static void StepCommands(EntityManager em, List<Cmd> localCmds)
+        {
+            Ids.Update(em, Tick);
+            if (Tick % HashEvery == 0)
+            {
+                ulong h = Ids.Hash(em);
+                RecordHash(Me, Tick, h);
+                Proto.SendHash(Tick, h);
+            }
+
+            var mine = new TickInput { Snap = LocalInput, Ray = Ids.ToTarget(em, LocalInput.rayObject), Cam = CaptureCamera(em) };
+            mine.Cmds.AddRange(localCmds);
+            _in[Me][Tick + Delay] = mine;
+            Proto.SendTick(Tick + Delay, mine);
+
+            var a = _in[0][Tick];
+            var b = _in[1][Tick];
+            _in[0].Remove(Tick);
+            _in[1].Remove(Tick);
+            if (a.Cmds.Count > 0) _queue[0].Enqueue(a);
+            if (b.Cmds.Count > 0) _queue[1].Enqueue(b);
+
+            // One player's batch per tick: selection and input state are a single shared resource.
+            int p = _queue[0].Count > 0 && _queue[1].Count > 0 ? (Tick & 1) : _queue[0].Count > 0 ? 0 : _queue[1].Count > 0 ? 1 : -1;
+            TickInput exec = p >= 0 ? _queue[p].Dequeue() : null;
+            if (p >= 0) _activePlayer = p;
+            var src = exec ?? (_activePlayer == 0 ? a : b);
+
+            Shared = src.Snap;
+            Shared.rayObject = Ids.Resolve(em, src.Ray);
+            SharedCam = src.Cam;
+            CamOverride = exec != null && src.Cam.Valid;
+            ExecCmds = exec != null ? exec.Cmds : NoCmds;
+            Reseed(0x85EBCA6Bu);
+            Tick++;
+        }
+
+        static readonly List<Cmd> NoCmds = new List<Cmd>();
+        public static List<Cmd> ExecCmds = NoCmds;
+
+        public static void OnRemoteTick(int tick, TickInput input)
+        {
+            if (!Active || tick < Tick) return;
+            _in[1 - Me][tick] = input;
+        }
+
+        public static void RecordHash(int player, int tick, ulong h)
+        {
+            _hashes[player][tick] = h;
+            if (_hashes[0].TryGetValue(tick, out var h0) && _hashes[1].TryGetValue(tick, out var h1))
+            {
+                _hashes[0].Remove(tick);
+                _hashes[1].Remove(tick);
+                if (h0 != h1 && Desync == null)
+                {
+                    Desync = $"DESYNC at tick {tick}";
+                    Plugin.Log.LogError($"{Desync}: host {h0:X16} client {h1:X16}");
+                }
+            }
+        }
+
+        public static void OnRemoteHash(int tick, ulong h) => RecordHash(1 - Me, tick, h);
+
+        static EntityQuery _camQuery;
+
+        public static Camera MainCamera(EntityManager em)
+        {
+            if (_camQuery == default) _camQuery = em.CreateEntityQuery(ComponentType.ReadOnly<MainCameraRoot>());
+            if (_camQuery.IsEmptyIgnoreFilter) return null;
+            var root = _camQuery.GetSingleton<MainCameraRoot>();
+            return root.camera == Entity.Null ? null : em.GetComponentObject<Camera>(root.camera);
+        }
+
+        static CamSnap CaptureCamera(EntityManager em)
+        {
+            var c = MainCamera(em);
+            if (c == null) return default;
+            var t = c.transform;
+            return new CamSnap { Valid = true, Pos = t.position, Rot = t.rotation, Fov = c.fieldOfView, Aspect = c.aspect, W = c.pixelWidth, H = c.pixelHeight };
+        }
+    }
+}

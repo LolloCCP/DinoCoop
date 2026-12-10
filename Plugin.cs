@@ -1,0 +1,96 @@
+﻿using BepInEx;
+using BepInEx.Logging;
+using HarmonyLib;
+using UnityEngine;
+
+namespace DinoCoop
+{
+    [BepInPlugin("lollo.dino.coop", "DINO Co-op", Version)]
+    public class Plugin : BaseUnityPlugin
+    {
+        public const string Version = "0.2.0";
+        public static ManualLogSource Log;
+
+        bool _show = true;
+        Rect _win = new Rect(20, 80, 360, 10);
+        GUIStyle _banner;
+
+        void Awake()
+        {
+            Log = Logger;
+            Proto.Init();
+            new Harmony("lollo.dino.coop").PatchAll();
+            Log.LogInfo("DINO Co-op " + Version + " loaded - press F8");
+        }
+
+        void Update()
+        {
+            if (Input.GetKeyDown(KeyCode.F8)) _show = !_show;
+            if (!Net.TryInit()) return;
+            Net.Pump();
+            Transfer.Update();
+            if (Session.Active && Session.WaitingSince > 0 && Time.realtimeSinceStartup - Session.WaitingSince > 30f)
+                Session.Stop("partner not responding for 30 s");
+        }
+
+        void OnApplicationQuit()
+        {
+            Session.Stop("quit", notify: true);
+            Net.Leave();
+        }
+
+        void OnGUI()
+        {
+            if (_banner == null)
+                _banner = new GUIStyle(GUI.skin.box) { fontSize = 20, fontStyle = FontStyle.Bold, normal = { textColor = Color.yellow } };
+
+            float y = 10;
+            if (Session.Desync != null) { GUI.Box(new Rect(Screen.width / 2 - 260, y, 520, 36), Session.Desync + " - games have diverged (see BepInEx log)", _banner); y += 40; }
+            if (Session.Active && Session.WaitingSince > 0 && Time.realtimeSinceStartup - Session.WaitingSince > 1f)
+                GUI.Box(new Rect(Screen.width / 2 - 160, y, 320, 36), "Waiting for partner...", _banner);
+
+            if (_show) _win = GUILayout.Window(0x0C00, _win, Window, "DINO Co-op " + Version + "  (F8)");
+        }
+
+        void Window(int id)
+        {
+            GUILayout.Label("Lobby: " + Net.Status);
+            if (Proto.PeerVersion != null) GUILayout.Label("Partner mod: " + Proto.PeerVersion);
+            if (Session.Message != "") GUILayout.Label(Session.Message);
+
+            if (!Net.TryInit()) { GUILayout.Label("Waiting for Steam..."); GUI.DragWindow(); return; }
+
+            if (Transfer.Busy) GUILayout.Label($"Transferring game... {Transfer.Progress:P0}");
+            if (Session.Active) GUILayout.Label($"Tick {Session.Tick}   {Session.TickRate} ticks/s   input delay {Session.Delay}");
+
+            if (Net.Lobby == Steamworks.CSteamID.Nil)
+            {
+                if (GUILayout.Button("Host co-op (you are the host)")) Net.Host();
+                GUILayout.Label("To join a friend: accept their Steam invite.");
+            }
+            else if (Net.IsHost)
+            {
+                if (GUILayout.Button("Invite friend (Steam overlay)")) Net.Invite();
+                if (Net.Ready && !Transfer.Busy && !Session.Armed)
+                {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("Ticks/s");
+                    foreach (int r in new[] { 20, 30, 60 })
+                        if (GUILayout.Toggle(Session.TickRate == r, r.ToString(), "Button")) Session.TickRate = r;
+                    GUILayout.EndHorizontal();
+                    string label = Session.Desync != null ? "Resync partner to my game" : Session.Active ? "Restart co-op from my game" : "Start co-op with my current game";
+                    if (GUILayout.Button(label)) Transfer.HostStart();
+                }
+                if (Session.Active && GUILayout.Button("Stop co-op")) Session.Stop("stopped by host", notify: true);
+                if (GUILayout.Button("Close lobby")) { Session.Stop("host left", notify: true); Net.Leave(); }
+            }
+            else
+            {
+                if (!Session.Active && !Session.Armed && !Transfer.Busy)
+                    GUILayout.Label("Connected. Waiting for the host to start - their game loads here automatically.");
+                if (GUILayout.Button("Disconnect")) { Session.Stop("partner left", notify: true); Net.Leave(); }
+            }
+            GUI.DragWindow();
+        }
+    }
+}
