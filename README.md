@@ -63,4 +63,11 @@ Requires the .NET SDK and the game installed (it references the game's DLLs; non
 dotnet build -c Release -p:GameDir="<path to the game folder>"
 ```
 
+## Self-test (one PC)
+
+Create `BepInEx\config\dinocoop-selftest.txt` containing `save=<save name>`, `ticks=900` and `label=A`, then start
+the game. It loads the save, runs lockstep against a scripted partner, writes `BepInEx\dinocoop-selftest-A.log`, and
+quits (the file is then deleted). Run it again with `label=B`: identical hashes in both logs mean the simulation is
+deterministic.
+
 Without `GameDir`, the default Steam path is used. The build copies the DLL into `BepInEx\plugins\DinoCoop\`.

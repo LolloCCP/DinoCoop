@@ -43,6 +43,7 @@ namespace DinoCoop
         public const int HashEvery = 30;
         public static int TickRate = 30;
         public static bool Active;
+        public static bool Loopback; // self-test: a scripted partner instead of the network
         public static int Tick;
         public static uint Seed;
         public static string Desync;
@@ -189,14 +190,19 @@ namespace DinoCoop
             if (Tick % HashEvery == 0)
             {
                 ulong h = Ids.Hash(em);
-                RecordHash(Me, Tick, h);
-                Proto.SendHash(Tick, h);
+                if (Loopback) SelfTest.Log($"tick {Tick} hash {h:X16} speed {SpeedMultiplier()} elapsed {em.World.Time.ElapsedTime:F3}");
+                else
+                {
+                    RecordHash(Me, Tick, h);
+                    Proto.SendHash(Tick, h);
+                }
             }
 
             var mine = new TickInput { Snap = LocalInput, Ray = Ids.ToTarget(em, LocalInput.rayObject), Cam = CaptureCamera(em) };
             mine.Cmds.AddRange(localCmds);
             _in[Me][Tick + Delay] = mine;
-            Proto.SendTick(Tick + Delay, mine);
+            if (Loopback) _in[1 - Me][Tick + Delay] = SelfTest.PartnerInput(Tick + Delay);
+            else Proto.SendTick(Tick + Delay, mine);
 
             var a = _in[0][Tick];
             var b = _in[1][Tick];

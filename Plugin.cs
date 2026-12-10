@@ -8,24 +8,35 @@ namespace DinoCoop
     [BepInPlugin("lollo.dino.coop", "DINO Co-op", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string Version = "0.2.0";
+        public const string Version = "0.2.1";
         public static ManualLogSource Log;
-
-        bool _show = true;
-        Rect _win = new Rect(20, 80, 360, 10);
-        GUIStyle _banner;
 
         void Awake()
         {
             Log = Logger;
             Proto.Init();
+            SelfTest.Init();
             new Harmony("lollo.dino.coop").PatchAll();
+            // DINO destroys BepInEx's manager object after startup, so run on our own hidden, persistent one
+            var go = new GameObject("DinoCoop") { hideFlags = HideFlags.HideAndDontSave };
+            DontDestroyOnLoad(go);
+            go.AddComponent<Runner>();
             Log.LogInfo("DINO Co-op " + Version + " loaded - press F8");
         }
+    }
+
+    public class Runner : MonoBehaviour
+    {
+        bool _show = true;
+        Rect _win = new Rect(20, 80, 360, 10);
+        GUIStyle _banner;
+
+        void Start() => Plugin.Log.LogInfo("Co-op runner started");
 
         void Update()
         {
             if (Input.GetKeyDown(KeyCode.F8)) _show = !_show;
+            SelfTest.Update();
             if (!Net.TryInit()) return;
             Net.Pump();
             Transfer.Update();
@@ -49,7 +60,7 @@ namespace DinoCoop
             if (Session.Active && Session.WaitingSince > 0 && Time.realtimeSinceStartup - Session.WaitingSince > 1f)
                 GUI.Box(new Rect(Screen.width / 2 - 160, y, 320, 36), "Waiting for partner...", _banner);
 
-            if (_show) _win = GUILayout.Window(0x0C00, _win, Window, "DINO Co-op " + Version + "  (F8)");
+            if (_show) _win = GUILayout.Window(0x0C00, _win, Window, "DINO Co-op " + Plugin.Version + "  (F8)");
         }
 
         void Window(int id)
