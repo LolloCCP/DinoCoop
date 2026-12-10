@@ -49,6 +49,7 @@ namespace DinoCoop
             if (type == FastSaveLoad) return Route.Drop; // quick-load would fork the two games
             // menus pausing the game is per-PC UI state; real pause/speed changes are replicated
             if (type == TimeControl && param == (int)Utility.EnumsStorage.TimeScaleTaskType.ToggleWindow) return Route.Drop;
+            if (type == TimeControl && !Net.IsHost) return Route.Drop; // only the host pauses or changes speed
             return _local.Contains(type) ? Route.Local : Route.Replicate;
         }
     }
@@ -116,6 +117,17 @@ namespace DinoCoop
                 return false;
             }
             if (!Session.Active) return true;
+            try { return Run(__instance); }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError("Co-op input step failed: " + e);
+                Session.Stop("mod error (see log)", notify: true);
+                return true;
+            }
+        }
+
+        static bool Run(UIInputHandler __instance)
+        {
             var h = __instance;
             var em = h.EntityManager;
             h._cameraMoveData.Value = default;

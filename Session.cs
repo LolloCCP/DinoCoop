@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -49,6 +49,7 @@ namespace DinoCoop
         public static string Desync;
         public static string Message = "";
         public static float WaitingSince = -1;
+        static bool _stallLogged;
 
         public static PlayerInputState LocalInput; // this PC's real mouse/keyboard
         public static PlayerInputState Shared;     // the input every sim system sees, identical on both PCs
@@ -88,9 +89,30 @@ namespace DinoCoop
         // loaded game's first frame, then start lockstep there. Both PCs therefore start identically.
         public static bool Armed;
 
+        static int _savedWorkers = -1;
+
+        // The game fills hundreds of containers from parallel jobs; the order depends on thread timing and
+        // core count, which differs between PCs. With no worker threads every job runs in the same order.
+        static void SingleThreadJobs(bool on)
+        {
+            if (on && _savedWorkers < 0)
+            {
+                _savedWorkers = Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount;
+                try { Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount = 0; }
+                catch (Exception e) { Plugin.Log.LogWarning("0 job workers refused, using 1: " + e.Message); Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount = 1; }
+                Plugin.Log.LogInfo($"Job workers {_savedWorkers} -> {Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount}");
+            }
+            else if (!on && _savedWorkers >= 0)
+            {
+                Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount = _savedWorkers;
+                _savedWorkers = -1;
+            }
+        }
+
         public static void Arm(uint seed, int rate)
         {
             Stop("loading shared save");
+            SingleThreadJobs(true);
             Seed = seed;
             TickRate = rate;
             Armed = true;
@@ -124,7 +146,8 @@ namespace DinoCoop
         public static void Stop(string reason, bool notify = false)
         {
             Armed = false; // never leave the clock frozen
-            if (!Active) return;
+            if (!Active) { SingleThreadJobs(false); return; }
+            SingleThreadJobs(false);
             if (notify) Proto.SendStop(reason);
             Active = false;
             Application.targetFrameRate = _savedFrameRate;
@@ -153,12 +176,19 @@ namespace DinoCoop
                 if (Time.realtimeSinceStartup - t0 > 0.02f || !Active)
                 {
                     if (WaitingSince < 0) WaitingSince = Time.realtimeSinceStartup;
+                    if (!_stallLogged && Time.realtimeSinceStartup - WaitingSince > 3f)
+                    {
+                        _stallLogged = true;
+                        Plugin.Log.LogWarning($"Stalled at tick {Tick}: host input {_in[0].ContainsKey(Tick)}, client input {_in[1].ContainsKey(Tick)}, " +
+                                              $"queued host {_in[0].Count} client {_in[1].Count}, peer silent {Time.realtimeSinceStartup - Net.LastRecv:F1}s");
+                    }
                     return FrameRuns = false;
                 }
                 Thread.Sleep(1);
                 Net.Pump();
             }
             WaitingSince = -1;
+            _stallLogged = false;
             Reseed(0x9E3779B9u);
             return FrameRuns = true;
         }
@@ -190,9 +220,11 @@ namespace DinoCoop
             if (Tick % HashEvery == 0)
             {
                 ulong h = Ids.Hash(em);
-                if (Loopback) SelfTest.Log($"tick {Tick} hash {h:X16} speed {SpeedMultiplier()} elapsed {em.World.Time.ElapsedTime:F3}");
+                string line = $"tick {Tick} hash {h:X16} units {Ids.Count} speed {SpeedMultiplier()} elapsed {em.World.Time.ElapsedTime:F3}";
+                if (Loopback) SelfTest.Log(line);
                 else
                 {
+                    Plugin.Log.LogInfo(line); // compare with the partner's log to see where the games diverge
                     RecordHash(Me, Tick, h);
                     Proto.SendHash(Tick, h);
                 }

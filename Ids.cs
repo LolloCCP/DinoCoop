@@ -15,6 +15,7 @@ namespace DinoCoop
         static readonly Dictionary<Entity, int> _e2i = new Dictionary<Entity, int>();
         static readonly Dictionary<int, Entity> _i2e = new Dictionary<int, Entity>();
         static int _next;
+        public static int Count => _e2i.Count;
         static EntityQuery _withHealth, _withPos;
 
         public static void Reset(EntityManager em)
