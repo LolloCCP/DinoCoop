@@ -131,6 +131,7 @@ namespace DinoCoop
         {
             Armed = false;
             Ids.Reset(World.EntityManager);
+            Select.Reset();
             foreach (var q in _queue) q.Clear();
             for (int t = 0; t < Delay; t++)
                 for (int p = 0; p < 2; p++)
@@ -155,6 +156,8 @@ namespace DinoCoop
             if (!Active) { SingleThreadJobs(false); return; }
             SingleThreadJobs(false);
             if (notify) Proto.SendStop(reason);
+            try { if (InGame()) Select.End(World.EntityManager); }
+            catch (Exception e) { Plugin.Log.LogWarning("Restoring own selection failed: " + e.Message); }
             Active = false;
             Application.targetFrameRate = _savedFrameRate;
             QualitySettings.vSyncCount = _savedVSync;

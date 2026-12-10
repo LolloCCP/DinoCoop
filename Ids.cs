@@ -15,6 +15,7 @@ namespace DinoCoop
         static readonly Dictionary<Entity, int> _e2i = new Dictionary<Entity, int>();
         static readonly Dictionary<int, Entity> _i2e = new Dictionary<int, Entity>();
         static int _next;
+        static readonly Dictionary<float3, Entity> _byPos = new Dictionary<float3, Entity>();
         public static int Count => _e2i.Count;
         static EntityQuery _withHealth, _withPos;
 
@@ -23,6 +24,8 @@ namespace DinoCoop
             _e2i.Clear();
             _i2e.Clear();
             _next = 1;
+            _order = -1;
+            _byPos.Clear();
             if (_withHealth == default)
             {
                 _withHealth = em.CreateEntityQuery(ComponentType.ReadOnly<Translation>(), ComponentType.ReadOnly<Health>());
@@ -31,12 +34,21 @@ namespace DinoCoop
             Update(em, 1);
         }
 
+        static readonly List<int> _fresh = new List<int>();
+        static int _order = -1;
+
         public static void Update(EntityManager em, int tick)
         {
+            if (tick % 64 == 0) Prune(em);
+            // no entity added to or moved between the queried chunks since last time: nothing new to number
+            int order = _withHealth.GetCombinedComponentOrderVersion();
+            if (order == _order) return;
+            _order = order;
             using (var ents = _withHealth.ToEntityArray(Allocator.Temp))
             using (var pos = _withHealth.ToComponentDataArray<Translation>(Allocator.Temp))
             {
-                var fresh = new List<int>();
+                var fresh = _fresh;
+                fresh.Clear();
                 for (int i = 0; i < ents.Length; i++)
                     if (!_e2i.ContainsKey(ents[i])) fresh.Add(i);
                 if (fresh.Count > 0)
@@ -58,7 +70,6 @@ namespace DinoCoop
                     }
                 }
             }
-            if (tick % 64 == 0) Prune(em);
         }
 
         static void Prune(EntityManager em)
@@ -87,11 +98,18 @@ namespace DinoCoop
                 return _i2e.TryGetValue(t.Id, out var e) && em.Exists(e) ? e : Entity.Null;
             if (t.Kind == 2)
             {
-                // static things (trees, stone, ore) never move, so their exact position identifies them
+                // static things (trees, stone, ore) never move, so their exact position identifies them;
+                // the cursor rests on the same one for many ticks, so remember it instead of scanning the map
+                if (_byPos.TryGetValue(t.Pos, out var hit) && em.Exists(hit) && em.HasComponent<Translation>(hit) &&
+                    em.GetComponentData<Translation>(hit).Value.Equals(t.Pos)) return hit;
                 using (var ents = _withPos.ToEntityArray(Allocator.Temp))
                 using (var pos = _withPos.ToComponentDataArray<Translation>(Allocator.Temp))
                     for (int i = 0; i < ents.Length; i++)
-                        if (pos[i].Value.Equals(t.Pos)) return ents[i];
+                        if (pos[i].Value.Equals(t.Pos))
+                        {
+                            if (_byPos.Count > 4096) _byPos.Clear();
+                            return _byPos[t.Pos] = ents[i];
+                        }
             }
             return Entity.Null;
         }

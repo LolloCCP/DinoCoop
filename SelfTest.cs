@@ -81,7 +81,7 @@ namespace DinoCoop
                 t.Snap.groundPosition = new Unity.Mathematics.float2(tick - 150, 20);
                 t.Cmds.Add(new Cmd { Type = (int)SystemCommandType.ConstructionMove });
             }
-            if (tick == 150 || tick == 210) Log($"tick {tick} ghosts host {Build.OwnedCount(0)} partner {Build.OwnedCount(1)}");
+            if (tick == 150 || tick == 210) Log($"tick {tick} ghosts mine {Build.OwnedCount(Session.Me)} partner {Build.OwnedCount(1 - Session.Me)}");
             return t;
         }
 

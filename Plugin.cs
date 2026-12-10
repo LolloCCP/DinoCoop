@@ -8,7 +8,7 @@ namespace DinoCoop
     [BepInPlugin("lollo.dino.coop", "DINO Co-op", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string Version = "0.4.0";
+        public const string Version = "0.5.0";
         public static ManualLogSource Log;
 
         void Awake()
@@ -55,18 +55,15 @@ namespace DinoCoop
         void OnGUI()
         {
             if (_banner == null)
-                _banner = new GUIStyle(GUI.skin.box) { fontSize = 20, fontStyle = FontStyle.Bold, normal = { textColor = Color.yellow } };
-
-            float y = 10;
-            if (Session.Desync != null) { GUI.Box(new Rect(Screen.width / 2 - 260, y, 520, 36), Session.Desync + " - games have diverged (see BepInEx log)", _banner); y += 40; }
-            if (Session.Active && Session.WaitingSince > 0 && Time.realtimeSinceStartup - Session.WaitingSince > 1f)
-                GUI.Box(new Rect(Screen.width / 2 - 160, y, 320, 36), "Waiting for partner...", _banner);
-
+                _banner = new GUIStyle(GUI.skin.label) { fontSize = 15, fontStyle = FontStyle.Bold, wordWrap = true, normal = { textColor = Color.yellow } };
             if (_show) _win = GUILayout.Window(0x0C00, _win, Window, "DINO Co-op " + Plugin.Version + "  (F8)");
         }
 
         void Window(int id)
         {
+            if (Session.Desync != null) GUILayout.Label(Session.Desync + " - games have diverged (see BepInEx log)", _banner);
+            if (Session.Active && Session.WaitingSince > 0 && Time.realtimeSinceStartup - Session.WaitingSince > 1f)
+                GUILayout.Label("Waiting for partner...", _banner);
             GUILayout.Label("Lobby: " + Net.Status);
             if (Proto.PeerVersion != null) GUILayout.Label("Partner mod: " + Proto.PeerVersion);
             if (Session.Message != "") GUILayout.Label(Session.Message);

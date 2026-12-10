@@ -68,6 +68,12 @@ namespace DinoCoop
             }
             return true;
         }
+
+        static void Postfix(ComponentSystemGroup __instance)
+        {
+            if (__instance is SimulationSystemGroup && __instance.World == Session.World && Session.Active && Session.FrameRuns)
+                Select.Display(__instance.EntityManager);
+        }
     }
 
     // Fixed timestep: both PCs advance identical dt per tick, scaled by the replicated game speed.
@@ -160,6 +166,7 @@ namespace DinoCoop
 
             // the tick's agreed commands, with the issuing player's input snapshot
             Session.StepCommands(em, _send);
+            Select.Exec(em, Session.ActivePlayer, Session.ExecCmds);
             PlayerInputSystem.PlayerInputState = Session.Shared;
             if (Session.ExecCmds.Count > 0) Produce(h, ecb, Session.ExecCmds);
 
