@@ -8,7 +8,7 @@ namespace DinoCoop
     [BepInPlugin("lollo.dino.coop", "DINO Co-op", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string Version = "0.3.0";
+        public const string Version = "0.3.1";
         public static ManualLogSource Log;
 
         void Awake()
@@ -40,8 +40,10 @@ namespace DinoCoop
             if (!Net.TryInit()) return;
             Net.Pump();
             Transfer.Update();
-            if (Session.Active && Session.WaitingSince > 0 && Time.realtimeSinceStartup - Session.WaitingSince > 30f)
-                Session.Stop("partner not responding for 30 s");
+            // the first ticks wait for the slower PC to receive and load the save
+            float timeout = Session.Tick < 10 ? 180f : 30f;
+            if (Session.Active && Session.WaitingSince > 0 && Time.realtimeSinceStartup - Session.WaitingSince > timeout)
+                Session.Stop($"partner not responding for {timeout:F0} s");
         }
 
         void OnApplicationQuit()

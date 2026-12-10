@@ -115,20 +115,25 @@ namespace DinoCoop
             SingleThreadJobs(true);
             Seed = seed;
             TickRate = rate;
+            // cleared here, not in Begin: the faster PC's first inputs can arrive while this one still loads
+            foreach (var d in _in) d.Clear();
+            foreach (var h in _hashes) h.Clear();
+            // an in-game PC still has the old game running until the load replaces it
+            _sawUnload = !InGame();
             Armed = true;
             Message = "Loading the host's game...";
         }
+
+        static bool _sawUnload;
 
         static void Begin()
         {
             Armed = false;
             Ids.Reset(World.EntityManager);
-            foreach (var d in _in) d.Clear();
             foreach (var q in _queue) q.Clear();
-            foreach (var h in _hashes) h.Clear();
             for (int t = 0; t < Delay; t++)
                 for (int p = 0; p < 2; p++)
-                    _in[p][t] = new TickInput(); // identical empty prefix on both PCs
+                    _in[p][t] = new TickInput(); // identical empty prefix on both PCs (peers only send t >= Delay)
             Tick = 0;
             _activePlayer = 0;
             Shared = default;
@@ -165,7 +170,9 @@ namespace DinoCoop
             CamOverride = false;
             if (Armed)
             {
-                if (InGame()) Begin();
+                bool inGame = InGame();
+                if (!inGame) _sawUnload = true;
+                if (_sawUnload && inGame) Begin();
                 else { Reseed(0); return FrameRuns = true; }
             }
             if (!Active) return FrameRuns = true;
@@ -263,6 +270,7 @@ namespace DinoCoop
 
         public static void OnRemoteTick(int tick, TickInput input)
         {
+            if (Armed) { _in[1 - Me][tick] = input; return; } // keep it until our own load finishes
             if (!Active || tick < Tick) return;
             _in[1 - Me][tick] = input;
         }
