@@ -1,4 +1,4 @@
-﻿using BepInEx;
+using BepInEx;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
@@ -8,7 +8,7 @@ namespace DinoCoop
     [BepInPlugin("lollo.dino.coop", "DINO Co-op", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string Version = "0.5.0";
+        public const string Version = "1.0.0";
         public static ManualLogSource Log;
 
         void Awake()
@@ -36,6 +36,7 @@ namespace DinoCoop
         void Update()
         {
             if (Input.GetKeyDown(KeyCode.F8)) _show = !_show;
+            if (Session.World != null && !Session.InGame()) SystemStatePatch.Capture(Session.World);
             SelfTest.Update();
             if (!Net.TryInit()) return;
             Net.Pump();
@@ -83,11 +84,14 @@ namespace DinoCoop
                 if (GUILayout.Button("Invite friend (Steam overlay)")) Net.Invite();
                 if (Net.Ready && !Transfer.Busy && !Session.Armed)
                 {
-                    GUILayout.BeginHorizontal();
-                    GUILayout.Label("Ticks/s");
-                    foreach (int r in new[] { 20, 30, 60 })
-                        if (GUILayout.Toggle(Session.TickRate == r, r.ToString(), "Button")) Session.TickRate = r;
-                    GUILayout.EndHorizontal();
+                    if (!Session.Active) // the rate is part of the simulation: both PCs get it when the game starts
+                    {
+                        GUILayout.BeginHorizontal();
+                        GUILayout.Label("Ticks/s");
+                        foreach (int r in new[] { 20, 30, 60 })
+                            if (GUILayout.Toggle(Session.TickRate == r, r.ToString(), "Button")) Session.TickRate = r;
+                        GUILayout.EndHorizontal();
+                    }
                     string label = Session.Desync != null ? "Resync partner to my game" : Session.Active ? "Restart co-op from my game" : "Start co-op with my current game";
                     if (GUILayout.Button(label)) Transfer.HostStart();
                 }

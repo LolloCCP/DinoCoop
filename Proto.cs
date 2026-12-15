@@ -37,6 +37,8 @@ namespace DinoCoop
             w.Write(c2.Pos.x); w.Write(c2.Pos.y); w.Write(c2.Pos.z);
             w.Write(c2.Rot.x); w.Write(c2.Rot.y); w.Write(c2.Rot.z); w.Write(c2.Rot.w);
             w.Write(c2.Fov); w.Write(c2.Aspect); w.Write(c2.W); w.Write(c2.H);
+            w.Write(t.NextNumber);
+            w.Write(t.Ahead);
             Flush();
         }
 
@@ -54,6 +56,8 @@ namespace DinoCoop
                 Rot = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle()),
                 Fov = r.ReadSingle(), Aspect = r.ReadSingle(), W = r.ReadInt32(), H = r.ReadInt32(),
             };
+            t.NextNumber = r.ReadInt32();
+            t.Ahead = r.ReadInt32();
             return t;
         }
 

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -33,15 +33,17 @@ namespace DinoCoop
         public PlayerInputState Snap;
         public Target Ray;
         public CamSnap Cam;
+        public int NextNumber;
+        public int Ahead; // how many ticks the sender was in front of the last one it had heard of
     }
 
     // Frame-locked deterministic lockstep: frame k runs only once both players' inputs for tick k are known.
     // Local commands are scheduled Delay ticks ahead so the network round trip is hidden.
     public static class Session
     {
-        public const int Delay = 3;
+        public static int Delay = 6; // set with the rate in Arm: always a tenth of a second
         public const int HashEvery = 30;
-        public static int TickRate = 30;
+        public static int TickRate = 60;
         public static bool Active;
         public static bool Loopback; // self-test: a scripted partner instead of the network
         public static int Tick;
@@ -57,7 +59,7 @@ namespace DinoCoop
         public static bool CamOverride;            // true on ticks that execute a command batch
         public static bool FrameRuns;
 
-        public static int Me => Net.IsHost ? 0 : 1;
+        public static int Me => Loopback ? SelfTest.Me : Net.IsHost ? 0 : 1;
         static int _activePlayer;
         public static int ActivePlayer => _activePlayer; // whose commands and input the sim used last
         static readonly Dictionary<int, TickInput>[] _in = { new Dictionary<int, TickInput>(), new Dictionary<int, TickInput>() };
@@ -70,7 +72,7 @@ namespace DinoCoop
 
         // ---------- start / stop ----------
 
-        static bool InGame()
+        public static bool InGame()
         {
             var w = World;
             if (w == null) return false;
@@ -82,6 +84,7 @@ namespace DinoCoop
         {
             if (!Net.IsHost) return "Only the host starts the game";
             if (!Net.Ready) return "No partner in the lobby yet";
+            if (Proto.PeerVersion != null && Proto.PeerVersion != Plugin.Version + " / game " + Application.version) return "Both players need the same mod and game version";
             if (!InGame()) return "Start or load a mission first";
             return null;
         }
@@ -110,26 +113,42 @@ namespace DinoCoop
             }
         }
 
+        // Same starting point on both PCs for this frame, then the simulation may run.
+        static bool RunFrame(uint salt)
+        {
+            var em = World.EntityManager;
+            Determinism.BeginFrame(em);
+            Reseed(salt);
+            return FrameRuns = true;
+        }
+
         public static void Arm(uint seed, int rate)
         {
             Stop("loading shared save");
             SingleThreadJobs(true);
             Seed = seed;
             TickRate = rate;
+            Delay = Math.Max(2, rate / 10);
+            Tick = 0; // the loading frames are seeded with it
+            _remoteTick = Delay;
+            _remoteAhead = 0;
             // cleared here, not in Begin: the faster PC's first inputs can arrive while this one still loads
             foreach (var d in _in) d.Clear();
             foreach (var h in _hashes) h.Clear();
             // an in-game PC still has the old game running until the load replaces it
             _sawUnload = !InGame();
+            Loading = false;
             Armed = true;
             Message = "Loading the host's game...";
         }
 
         static bool _sawUnload;
+        public static bool Loading; // armed, the old game is gone and the shared save is being built
 
         static void Begin()
         {
             Armed = false;
+            Determinism.SplitNumbers(World.EntityManager, Seed);
             Ids.Reset(World.EntityManager);
             Select.Reset();
             foreach (var q in _queue) q.Clear();
@@ -145,6 +164,8 @@ namespace DinoCoop
             _savedVSync = QualitySettings.vSyncCount;
             QualitySettings.vSyncCount = 0;
             Application.targetFrameRate = TickRate;
+            _paceStart = -1;
+            _slowWindows = 0;
             Active = true;
             Message = "Co-op running";
             Plugin.Log.LogInfo($"Lockstep started seed={Seed} rate={TickRate} host={Net.IsHost}");
@@ -177,7 +198,7 @@ namespace DinoCoop
                 bool inGame = InGame();
                 if (!inGame) _sawUnload = true;
                 if (_sawUnload && inGame) Begin();
-                else { Reseed(0); return FrameRuns = true; }
+                else return RunFrame(0);
             }
             if (!Active) return FrameRuns = true;
             Net.Pump();
@@ -200,12 +221,13 @@ namespace DinoCoop
             }
             WaitingSince = -1;
             _stallLogged = false;
-            Reseed(0x9E3779B9u);
-            return FrameRuns = true;
+            return RunFrame(0x9E3779B9u);
         }
 
         // MonoBehaviours consume UnityEngine.Random between groups differently on each PC.
-        public static void Reseed(uint salt) => UnityEngine.Random.InitState((int)(Seed ^ salt ^ ((uint)Tick * 2654435761u)));
+        public static void Reseed(uint salt) => UnityEngine.Random.InitState((int)FrameSeed(salt));
+
+        public static uint FrameSeed(uint salt) => Seed ^ salt ^ ((uint)Tick * 2654435761u);
 
         public static float SpeedMultiplier()
         {
@@ -228,10 +250,12 @@ namespace DinoCoop
         public static void StepCommands(EntityManager em, List<Cmd> localCmds)
         {
             Ids.Update(em, Tick);
+            if (Loopback) SelfTest.Detail(em, Tick);
+            if (SelfTest.Numbers != null) Determinism.LogStrays(em);
             if (Tick % HashEvery == 0)
             {
                 ulong h = Ids.Hash(em);
-                string line = $"tick {Tick} hash {h:X16} units {Ids.Count} speed {SpeedMultiplier()} elapsed {em.World.Time.ElapsedTime:F3}";
+                string line = $"tick {Tick} hash {h:X16} units {Ids.Count} speed {SpeedMultiplier()} elapsed {em.World.Time.ElapsedTime:F3} next {Determinism.NextShared}";
                 if (Loopback) SelfTest.Log(line);
                 else
                 {
@@ -241,16 +265,36 @@ namespace DinoCoop
                 }
             }
 
-            var mine = new TickInput { Snap = LocalInput, Ray = Ids.ToTarget(em, LocalInput.rayObject), Cam = CaptureCamera(em) };
+            var mine = new TickInput { Snap = LocalInput, Ray = Ids.ToTarget(em, LocalInput.rayObject), Cam = CaptureCamera(em), NextNumber = Determinism.NextShared, Ahead = Ahead };
             mine.Cmds.AddRange(localCmds);
-            _in[Me][Tick + Delay] = mine;
-            if (Loopback) _in[1 - Me][Tick + Delay] = SelfTest.PartnerInput(Tick + Delay);
-            else Proto.SendTick(Tick + Delay, mine);
+            if (Net.IsHost && TooSlow()) mine.Cmds.Add(new Cmd { Type = SetRate, Param = TickRate / 2 });
+            if (Loopback) // the same two players whichever of them this PC is
+            {
+                mine = new TickInput { NextNumber = mine.NextNumber }; // not this PC's mouse: two runs could not match
+                SelfTest.ExtraInput(Tick + Delay, mine);
+                _in[1][Tick + Delay] = mine;
+                _in[0][Tick + Delay] = SelfTest.PartnerInput(Tick + Delay, mine.NextNumber);
+            }
+            else
+            {
+                _in[Me][Tick + Delay] = mine;
+                Proto.SendTick(Tick + Delay, mine);
+                if (Tick % 15 == 0) Application.targetFrameRate = Pace(Ahead - _remoteAhead, TickRate);
+            }
 
             var a = _in[0][Tick];
             var b = _in[1][Tick];
             _in[0].Remove(Tick);
             _in[1].Remove(Tick);
+            Determinism.AlignNumbers(a.NextNumber, b.NextNumber);
+            int rate = a.Cmds.FindIndex(c => c.Type == SetRate); // only the host's count; same tick on both PCs
+            if (rate >= 0)
+            {
+                TickRate = a.Cmds[rate].Param;
+                a.Cmds.RemoveAt(rate);
+                Application.targetFrameRate = TickRate;
+                Plugin.Log.LogInfo($"Tick {Tick}: now {TickRate} ticks/s, one of the PCs can't keep up");
+            }
             if (a.Cmds.Count > 0) _queue[0].Enqueue(a);
             if (b.Cmds.Count > 0) _queue[1].Enqueue(b);
 
@@ -269,11 +313,38 @@ namespace DinoCoop
             Tick++;
         }
 
+        const int SetRate = -1; // a command of ours, next to the game's own types
+        static float _paceStart;
+        static int _paceTick, _slowWindows;
+
+        // Lockstep runs at the speed of the slower PC. Below 80% for 15 s, halve the rate instead of playing in slow motion.
+        static bool TooSlow()
+        {
+            float now = Time.realtimeSinceStartup;
+            if (_paceStart >= 0 && now - _paceStart < 5f) return false;
+            bool slow = _paceStart >= 0 && Tick - _paceTick < (now - _paceStart) * TickRate * 0.8f;
+            _slowWindows = slow ? _slowWindows + 1 : 0;
+            _paceStart = now;
+            _paceTick = Tick;
+            if (_slowWindows < 3 || TickRate <= 30) return false;
+            _slowWindows = 0;
+            return true;
+        }
+
+        static int _remoteTick, _remoteAhead;
+        static int Ahead => Tick - (_remoteTick - Delay);
+
+        // The PC that started first would wait for the other's packets on every single frame, which stutters: let it run
+        // 5% slower until both are level. Each side's number includes the same network delay, so the difference does not.
+        public static int Pace(int twiceAhead, int rate) => twiceAhead > 2 ? rate - rate / 20 : rate;
+
         static readonly List<Cmd> NoCmds = new List<Cmd>();
         public static List<Cmd> ExecCmds = NoCmds;
 
         public static void OnRemoteTick(int tick, TickInput input)
         {
+            _remoteTick = tick;
+            _remoteAhead = input.Ahead;
             if (Armed) { _in[1 - Me][tick] = input; return; } // keep it until our own load finishes
             if (!Active || tick < Tick) return;
             _in[1 - Me][tick] = input;

@@ -31,10 +31,9 @@ The host's game is saved, sent to the friend, and loaded on both PCs (a short lo
 From then on, every order either player gives runs on both PCs.
 
 ### Things to know
-- One shared army, one shared **selection**: if you both select units at once, you overwrite each other.
-  Your camera and menus are your own.
+- One shared army, but each player has their own selection, building placement, camera and menus.
 - Opening a menu no longer pauses. Pause and game speed affect both players. Quick-load is disabled.
-- If either PC lags, both slow down. If the partner disconnects for 30 s, co-op stops.
+- If either PC lags, both slow down; if it stays too slow for 15 s, the game drops from 60 to 30 ticks per second. If the partner disconnects for 30 s, co-op stops.
 - Each start overwrites a save slot called `DinoCoop` on both PCs.
 - A yellow **DESYNC** banner means the two games stopped matching. The host clicks
   **Resync partner to my game** to fix it. Please report the tick number with both
@@ -47,12 +46,15 @@ Deterministic lockstep, the usual approach for RTS games. Only player commands g
 
 - `UIInputHandler` is the game's single funnel from input to commands. The mod splits its output into
   local commands (camera, panels) and shared commands, sends the shared ones, and runs them on both PCs
-  3 ticks later.
-- The game runs at a fixed timestep (20/30/60 ticks per second).
+  a tenth of a second later.
+- The game runs at a fixed timestep (60 ticks per second; 20 or 30 can be chosen before starting).
 - `UnityEngine.Random` is reseeded every tick, and real-time timers in the simulation use the tick.
 - Systems that read the mouse directly get the issuing player's input snapshot. Box selection uses the
   issuing player's camera.
 - Units get stable ids so a target means the same unit on both PCs.
+- Units are visited in the same order on both PCs. Whatever only one player sees (hover highlights, health bars, work
+  sounds, panels) never changes the units in memory or takes their entity numbers.
+- The PC that is ahead runs 5% slower until both are level.
 - Every second the two PCs compare a hash of all units' positions and health to detect desyncs.
 
 ## Build
@@ -68,6 +70,7 @@ dotnet build -c Release -p:GameDir="<path to the game folder>"
 Create `BepInEx\config\dinocoop-selftest.txt` containing `save=<save name>`, `ticks=900` and `label=A`, then start
 the game. It loads the save, runs lockstep against a scripted partner, writes `BepInEx\dinocoop-selftest-A.log`, and
 quits (the file is then deleted). Run it again with `label=B`: identical hashes in both logs mean the simulation is
-deterministic.
+deterministic. `me=0` in one run and `me=1` with `noise=1` in the other compare what the host and a partner who keeps
+looking around would get; all options are listed at the top of `SelfTest.cs`.
 
 Without `GameDir`, the default Steam path is used. The build copies the DLL into `BepInEx\plugins\DinoCoop\`.

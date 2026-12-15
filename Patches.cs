@@ -27,7 +27,7 @@ namespace DinoCoop
         // Only move this PC's camera or open this PC's panels: never sent.
         static readonly HashSet<int> _local = Ids(
             "CameraUpdate", "CameraSaveSlot", "CameraLoadSlot", "CameraNextEvent", "CameraTownHallFocus",
-            "CameraSquadFocus", "CameraNorth", "CameraFollowUnit", "HealthBar", "ToggleMainMenu",
+            "CameraSquadFocus", "CameraNorth", "CameraFollowUnit", "ToggleMainMenu",
             "ToggleStatisticPanel", "ToggleResearchPanel", "ToggleMissionPanel", "ToggleFormationOrderPanel",
             "ToggleMarketPanel", "ClickUIMinimap", "MissionPanelInfoToggle", "ToggleUI", "GridButtonShowPressed",
             "HideConfirm", "ClickUIIndicatorLeft", "ClickUIIndicatorRight", "SelectConstructionCategory");
@@ -72,7 +72,39 @@ namespace DinoCoop
         static void Postfix(ComponentSystemGroup __instance)
         {
             if (__instance is SimulationSystemGroup && __instance.World == Session.World && Session.Active && Session.FrameRuns)
+            {
                 Select.Display(__instance.EntityManager);
+                View.Display(__instance.EntityManager);
+            }
+        }
+    }
+
+    // These change the game but run in the drawing phase, which goes on while this PC waits for its partner:
+    // only on simulated frames.
+    [HarmonyPatch]
+    static class DrawPhaseSimPatch
+    {
+        static IEnumerable<MethodBase> TargetMethods() => new[]
+        {
+            AccessTools.Method(typeof(BuildingModifiersSystem), "OnUpdateSimulation"),
+            AccessTools.Method(typeof(FogOfWarModifySystem), "OnUpdateSimulation"),
+            AccessTools.Method(typeof(Systems.WeatherSystems.WindSystem), "OnUpdateSimulation")
+                ?? AccessTools.Method(typeof(Systems.WeatherSystems.WindSystem), "OnUpdate"),
+        };
+
+        static bool Prefix() => !Session.Active || Session.FrameRuns;
+    }
+
+    // The shared save starts by itself: "press any key" on each PC left the other one waiting.
+    [HarmonyPatch(typeof(UI.LoadingProgressBar), "Update")]
+    static class AutoStartPatch
+    {
+        static void Postfix(UI.LoadingProgressBar __instance)
+        {
+            var start = __instance._startAction;
+            if (start == null || !(Session.Armed || SelfTest.Enabled)) return;
+            __instance._startAction = null;
+            start();
         }
     }
 
@@ -150,10 +182,12 @@ namespace DinoCoop
 
             _send.Clear();
             _local.Clear();
+            View.BeginTick();
             using (var kv = h._systemCommands.GetKeyValueArrays(Allocator.Temp))
                 for (int i = 0; i < kv.Length; i++)
                 {
                     var c = new Cmd { Type = kv.Keys[i], Param = kv.Values[i] };
+                    if (c.Type == (int)SystemCommandType.HealthBar) { View.BarKey(em, c.Param); continue; }
                     switch (Commands.Classify(c.Type, c.Param))
                     {
                         case Route.Replicate: _send.Add(c); break;

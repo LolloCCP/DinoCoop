@@ -28,6 +28,8 @@ namespace DinoCoop
 
         static readonly int PreSelect = (int)SystemCommandType.BoundPreSelect;
 
+        public static int Count(int player) => _sel[player].Count;
+
         public static void Reset()
         {
             _world = _exec = _dragger = -1;
@@ -63,20 +65,27 @@ namespace DinoCoop
         }
 
         // GameStateUpdateHandler fills the UI (panels, what a right click means) from the selection: give it ours.
+        // Selecting moves units in memory and so changes the order they are simulated in: both PCs swap to the other
+        // selection and back every tick, and only differ in when the UI looks, before or in between.
         public static void UiBegin(EntityManager em)
         {
-            _ui = Session.Active && _world >= 0 && _world != Session.Me;
-            if (!_ui) return;
-            Capture(em, _sel[_world]);
-            Apply(em, _sel[_world], _sel[Session.Me]);
+            _ui = Session.Active && _world >= 0;
+            if (_ui && _world != Session.Me) ToOther(em);
         }
 
         public static void UiEnd(EntityManager em)
         {
             if (!_ui) return;
             _ui = false;
+            if (_world == Session.Me) ToOther(em);
             Capture(em, _cur);
             Apply(em, _cur, _sel[_world]);
+        }
+
+        static void ToOther(EntityManager em)
+        {
+            Capture(em, _sel[_world]);
+            Apply(em, _sel[_world], _sel[1 - _world]);
         }
 
         // After the simulation: selection circles show this PC's selection (render-only values, no sim effect).
@@ -154,10 +163,11 @@ namespace DinoCoop
         static bool Hide() => Select.MayHideFrame;
     }
 
-    [HarmonyPatch(typeof(GameStateUpdateHandler), "OnUpdateSimulation")]
+    // On Update, not OnUpdateSimulation: the latter is skipped on ticks where this PC's UI has nothing to refresh.
+    [HarmonyPatch(typeof(SystemBase), nameof(SystemBase.Update))]
     static class SelectionUiPatch
     {
-        static void Prefix(GameStateUpdateHandler __instance) => Select.UiBegin(__instance.EntityManager);
-        static void Finalizer(GameStateUpdateHandler __instance) => Select.UiEnd(__instance.EntityManager);
+        static void Prefix(SystemBase __instance) { if (__instance is GameStateUpdateHandler) Select.UiBegin(__instance.EntityManager); }
+        static void Finalizer(SystemBase __instance) { if (__instance is GameStateUpdateHandler) Select.UiEnd(__instance.EntityManager); }
     }
 }
