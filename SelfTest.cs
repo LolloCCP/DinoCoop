@@ -21,7 +21,10 @@ namespace DinoCoop
     // "drift=1" pretends the partner's entity numbers are off now and then. "numbers=1" lists which system creates which entities.
     // "rate=<n>" sets the ticks per second. "speed=1" plays at the game's top speed and the partner does nothing else.
     // "trace=<n>" logs which components each system changed in the first n frames after the save's units appear.
-    // "profile=1" logs what each system costs.
+    // "link=host" and "link=partner" in two copies of the game on one PC: a real session over a local socket, "linkdelay=<ms>" one way.
+    // "rounds=2" for the host: the partner quits and joins again with a fresh game.
+    // "breakat=<tick>" (in both) hurts a unit on the partner's side only: the games must notice and reload. "shots=<folder>" clicks through the window and takes pictures.
+    // "profile=1" logs what each system costs. "vanilla=1" never starts co-op: how fast is the game without it.
     public static class SelfTest
     {
         static string _save, _label = "run", _out;
@@ -33,7 +36,8 @@ namespace DinoCoop
         static bool _profile;
         static int _trace;
         public static int Me = 1;
-        static bool _noise, _fast, _drift, _army;
+        static bool _noise, _fast, _drift, _army, _vanilla;
+        static int _vanillaFrom;
         public static System.Text.StringBuilder Numbers;
         static int _rate = 60, _speed;
         static readonly System.Random _dice = new System.Random();
@@ -43,7 +47,120 @@ namespace DinoCoop
 
         static string ConfigPath => Path.Combine(BepInEx.Paths.ConfigPath, "dinocoop-selftest.txt");
 
-        public static bool Enabled => _save != null;
+        public static bool Enabled => _out != null;
+
+        static string _link, _shots;
+        static int _linkDelay, _breakAt, _rounds = 1;
+        static bool _touring, _menuToured, _gameToured;
+        static float _startAt = -1, _overSince = -1;
+        static uint _firstSeed;
+
+        static void Check(bool ok, string what) => Log((ok ? "ok: " : "FAILED: ") + what);
+
+        // Uses the window like a player would.
+        static System.Collections.IEnumerator Tour(string where)
+        {
+            _touring = true;
+            var pause = new WaitForSecondsRealtime(0.6f);
+            void Shot(string name) => ScreenCapture.CaptureScreenshot(Path.Combine(_shots, $"{_label}-{where}-{name}.png"));
+            if (where == "ingame") Ui.Denied(Right.Time);
+            if (where == "ingame") LookAtTown(Session.World.EntityManager); // the save may look at the edge of the map
+            yield return pause;
+            Shot("plain");
+            yield return pause;
+            if (where == "menu") Check(Ui.Click("menu") && Ui.Open, "the menu entry opens the window");
+            else
+            {
+                UI.MainMenuScripts.MainMenu.Instance.ShowAsInitialState();
+                yield return pause;
+                Shot("pausemenu");
+                yield return pause;
+                Check(Ui.Click("menu") && Ui.Open, "the pause menu entry opens the window");
+            }
+            yield return pause;
+            Shot("game");
+            yield return pause;
+            Check(Ui.Click("Window/Tabs/Partner may"), "permissions tab");
+            yield return pause;
+            var rights = Settings.Rights;
+            bool mayChange = Net.IsHost || !Net.Ready;
+            Check(Ui.Click("Window/Page Partner may/Build/Next") && Settings.Rights == (mayChange ? rights ^ Right.Build : rights), "permission " + (mayChange ? "changes" : "is the host's"));
+            Ui.Point("Window/Page Partner may/Build");
+            yield return pause;
+            Shot("rights");
+            yield return pause;
+            Ui.Click("Window/Page Partner may/Build/Previous");
+            Check(Settings.Rights == rights, "permission back");
+            Check(Ui.Click("Window/Tabs/Settings"), "settings tab");
+            yield return pause;
+            int rate = Settings.Rate.Value;
+            Check(Ui.Click("Window/Page Settings/Ticks per second/Previous") && Settings.Rate.Value != rate, "rate changes");
+            Check(Ui.Click("Window/Page Settings/Ticks per second/Next") && Settings.Rate.Value == rate, "rate back");
+            Check(Ui.Click("Window/Page Settings/Window size/Next") && Settings.Scale.Value == 110, "window grows");
+            yield return pause;
+            Shot("settings");
+            yield return pause;
+            Check(Ui.Click("Window/Page Settings/Window size/Previous") && Settings.Scale.Value == 100, "window shrinks");
+            Ui.Click("Window/Tabs/Game");
+            yield return pause;
+            Check(Ui.Click("Window/Close") && !Ui.Open, "close button");
+            if (where == "ingame") UI.MainMenuScripts.MainMenu.Instance.Hide();
+            _touring = false;
+        }
+
+        // A test session between two games: what their players do.
+        static void LinkUpdate()
+        {
+            float now = Time.realtimeSinceStartup;
+            if (Session.Active && _firstSeed == 0) _firstSeed = Session.Seed;
+            if (_firstSeed != 0 && !Session.Active && !Session.Armed && !Transfer.Busy)
+            {
+                if (_overSince < 0) _overSince = now;
+                if (now - _overSince < 5f) return;
+                if (--_rounds > 0) { Log($"over: {Session.Message}, waiting for the partner to come back"); _firstSeed = 0; _overSince = _startAt = -1; return; }
+                Log($"DONE over: {Session.Message}, still in game {Session.InGame()}");
+                Quit();
+            }
+            if (_link != "host" || Session.Active || Session.Armed || Transfer.Busy || _firstSeed != 0 || !Session.InGame() || Session.CanHost() != null) return;
+            if (_startAt < 0) _startAt = now + 5f;
+            if (now > _startAt - 1f) Ui.Show(true);
+            if (now < _startAt) return;
+            _startAt = now + 30f;
+            Check(Ui.Click("Window/Page Game/Start co-op") && Transfer.Busy, $"start button, ping {Net.Ping}");
+            Ui.Show(false);
+        }
+
+        // The two players of a test session.
+        public static void LinkScript(EntityManager em, int tick, TickInput mine)
+        {
+            mine.Cmds.Clear(); // not what somebody does with the mouse meanwhile
+            TickInput t;
+            if (Net.IsHost) t = PartnerInput(tick, 0);
+            else
+            {
+                ExtraInput(tick, t = new TickInput());
+                if (tick == 700) t.Cmds.Add(new Cmd { Type = (int)SystemCommandType.TimeControl, Param = (int)TimeScaleTaskType.ThirdSpeed }); // not allowed
+            }
+            if (Net.IsHost && tick == 850) Settings.Toggle(Right.Army); // the partner's order at 1010 comes too late
+            mine.Cmds.AddRange(t.Cmds);
+            if (t.Cmds.Count > 0) mine.Snap.groundPosition = t.Snap.groundPosition;
+            if (Net.IsHost || tick != _breakAt || _breakAt == 0 || Session.Seed != _firstSeed) return;
+            using (var q = em.CreateEntityQuery(ComponentType.ReadWrite<Health>(), ComponentType.ReadOnly<UnitSearchFilterState>()))
+            using (var es = q.ToEntityArray(Unity.Collections.Allocator.Temp))
+            {
+                var h = em.GetComponentData<Health>(es[0]);
+                h.currentHealth -= 1;
+                em.SetComponentData(es[0], h);
+                Log($"tick {tick} one unit hurt on this side only");
+            }
+        }
+
+        static void Quit()
+        {
+            if (Link.On) Transfer.DeleteSave();
+            File.Delete(ConfigPath);
+            Application.Quit();
+        }
 
         public static void Init()
         {
@@ -67,9 +184,15 @@ namespace DinoCoop
                     case "army": _army = kv[1].Trim() == "1"; break;
                     case "drift": _drift = kv[1].Trim() == "1"; break;
                     case "noise": _noise = kv[1].Trim() == "1"; break;
+                    case "vanilla": _vanilla = kv[1].Trim() == "1"; break;
                     case "fast": _fast = kv[1].Trim() == "1"; break;
                     case "trace": int.TryParse(kv[1], out _trace); break;
                     case "profile": _profile = kv[1].Trim() == "1"; break;
+                    case "link": _link = kv[1].Trim(); break;
+                    case "linkdelay": int.TryParse(kv[1], out _linkDelay); break;
+                    case "rounds": int.TryParse(kv[1], out _rounds); break;
+                    case "breakat": int.TryParse(kv[1], out _breakAt); break;
+                    case "shots": _shots = kv[1].Trim(); break;
                     case "label": _label = kv[1].Trim(); break;
                 }
             }
@@ -79,7 +202,13 @@ namespace DinoCoop
             if (_trace > 0) new HarmonyLib.Harmony("lollo.dino.coop.trace").Patch(HarmonyLib.AccessTools.Method(typeof(SystemBase), "Update"),
                 postfix: new HarmonyLib.HarmonyMethod(typeof(SelfTest), nameof(TraceSystem)));
             Application.runInBackground = true; // keep ticking if the window loses focus
-            Session.Loopback = true;
+            Settings.AutoResync.ConfigFile.SaveOnConfigSet = false; // what is tried here is not the player's choice
+            if (_breakAt > 0) Settings.AutoResync.Value = true;
+            if (_link != null) Link.Start(_link == "host", _linkDelay);
+            else Session.Loopback = true;
+            Check(Session.DelayFor(0, 30, 60) == 4 && Session.DelayFor(0, 200, 60) == 9 && Session.DelayFor(100, 200, 60) == 6 && Session.DelayFor(0, -1, 20) == 3, "input delay");
+            Check(Settings.Allowed((int)SystemCommandType.UnitMove, Right.Army) && !Settings.Allowed((int)SystemCommandType.UnitMove, Right.All & ~Right.Army)
+                && Settings.Allowed((int)SystemCommandType.DeselectAll, Right.None) && Settings.Allowed((int)SystemCommandType.UnitTotalSelect, Right.None), "permissions");
             if (Session.Pace(6, 60) != 57 || Session.Pace(2, 60) != 60 || Session.Pace(-6, 60) != 60) Log("FAILED: pace");
         }
 
@@ -93,12 +222,30 @@ namespace DinoCoop
         {
             if (!Enabled) return;
             // wait for the main menu (profile loaded) before asking for the save
-            if (!_loading && Time.realtimeSinceStartup > 20f && Session.World != null)
+            if (_link != null) LinkUpdate();
+            if (_shots != null && !_menuToured && Time.realtimeSinceStartup > 20f) { _menuToured = true; Runner.Instance.StartCoroutine(Tour("menu")); }
+            if (_shots != null && !_gameToured && Session.Active && Session.Tick > 120) { _gameToured = true; Runner.Instance.StartCoroutine(Tour("ingame")); }
+            if (!_loading && !_touring && _link != "partner" && Time.realtimeSinceStartup > 20f && Session.World != null)
             {
                 _loading = true;
                 Log("loading " + _save);
-                if (_warm <= 0) Session.Arm(12345u, _rate);
+                if (_warm <= 0 && !_vanilla && _link == null) Session.Arm(Start);
                 Load(true);
+            }
+            if (_vanilla && Session.InGame())
+            {
+                QualitySettings.vSyncCount = 0;
+                Application.targetFrameRate = -1;
+                if (_vanillaFrom == 0) _vanillaFrom = Time.frameCount + 200;
+                if (_shots != null && Time.frameCount == _vanillaFrom + _ticks / 2) ScreenCapture.CaptureScreenshot(Path.Combine(_shots, _label + "-vanilla.png"));
+                if (Time.frameCount == _vanillaFrom) { _clock.Start(); if (_profile) StartProfile(); }
+                if (Time.frameCount == _vanillaFrom + _ticks)
+                {
+                    Log($"DONE vanilla {_clock.Elapsed.TotalMilliseconds / _ticks:F3} ms/frame");
+                    LogCosts(_ticks);
+                    Quit();
+                }
+                return;
             }
             if (_warm > 0 && Session.InGame())
             {
@@ -107,14 +254,14 @@ namespace DinoCoop
                 {
                     _warm = 0;
                     Log("warmed up, reloading");
-                    Session.Arm(12345u, _rate);
+                    Session.Arm(Start);
                     Load(false);
                 }
             }
             if (Session.Active && !_clock.IsRunning)
             {
                 _clock.Start();
-                CheckCamera(Session.MainCamera(Session.World.EntityManager));
+                if (_shots == null) CheckCamera(Session.MainCamera(Session.World.EntityManager));
                 if (_profile) StartProfile();
             }
             if (_fast && Session.Active) Application.targetFrameRate = -1;
@@ -135,11 +282,11 @@ namespace DinoCoop
                     _local.RemoveAt(i);
                 }
             }
-            if (Session.Active && Session.Tick >= _ticks)
+            if (Session.Active && Session.Tick >= _ticks && !_touring && (_breakAt == 0 || Session.Seed != _firstSeed))
             {
-                Log($"DONE tick={Session.Tick} desync={Session.Desync ?? "none"} real {_clock.Elapsed.TotalSeconds:F1}s job threads {Determinism.UsedThreads:X}");
-                foreach (var kv in _cost.OrderByDescending(k => k.Value).Take(45))
-                    Log($"cost {kv.Value * 1000.0 / System.Diagnostics.Stopwatch.Frequency / Session.Tick:F3} ms/tick {kv.Key.Name}");
+                Log($"DONE tick={Session.Tick} desync={Session.Desync ?? "none"} real {_clock.Elapsed.TotalSeconds:F1}s job threads {Determinism.UsedThreads:X} jobs/tick {Jobs.Inline / Session.Tick} inline {Jobs.Parallel / Session.Tick} parallel");
+                if (_profile) File.WriteAllLines(_out + ".jobs", Jobs.OrderFreeNames);
+                LogCosts(Session.Tick);
                 if (Numbers != null) File.WriteAllText(_out + ".numbers", Numbers.ToString());
                 if (_damagedBars != null) View.Settings(Session.World.EntityManager).alwaysEnableDamagedBars = _damagedBars.Value;
                 if (_saved)
@@ -149,8 +296,7 @@ namespace DinoCoop
                     f.Delete();
                     File.Delete(f.FullName + ".dat");
                 }
-                File.Delete(ConfigPath);
-                Application.Quit();
+                Quit();
             }
         }
 
@@ -175,6 +321,15 @@ namespace DinoCoop
         static bool _saved;
         static bool? _damagedBars; // the real option, put back at the end
 
+        static void LookAtTown(EntityManager em)
+        {
+            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<BuildingBase>(), ComponentType.ReadOnly<Selectable>(), ComponentType.ReadOnly<Unity.Transforms.Translation>(), ComponentType.ReadOnly<Health>(), ComponentType.Exclude<Enemy>()))
+            using (var at = q.ToComponentDataArray<Unity.Transforms.Translation>(Unity.Collections.Allocator.Temp))
+                if (at.Length > 0)
+                    em.SetComponentData(em.CreateEntity(typeof(Components.Commands.CameraInstantMoveToPositionCommandData)),
+                        new Components.Commands.CameraInstantMoveToPositionCommandData { position = at[at.Length / 2].Value });
+        }
+
         // This PC's player looks elsewhere and points at things.
         static void LookAround(EntityManager em)
         {
@@ -197,6 +352,8 @@ namespace DinoCoop
                 ecb.Dispose();
             }
         }
+
+        static GameStart Start => new GameStart { Seed = 12345u, Rate = _rate, Delay = Session.DelayFor(100, 0, _rate), Rights = Right.All };
 
         static void Load(bool fromMenu)
         {
@@ -258,6 +415,16 @@ namespace DinoCoop
             foreach (var t in new[] { typeof(SystemBase), typeof(ComponentSystem) })
                 h.Patch(HarmonyLib.AccessTools.Method(t, "Update"), new HarmonyLib.HarmonyMethod(typeof(SelfTest), nameof(CostBegin)),
                     new HarmonyLib.HarmonyMethod(typeof(SelfTest), nameof(CostEnd)));
+        }
+
+        public static long Overhead; // the mod's own work around every system
+
+        static void LogCosts(int ticks)
+        {
+            if (!_profile) return;
+            double ms = 1000.0 / System.Diagnostics.Stopwatch.Frequency / ticks;
+            Log($"cost {Overhead * ms:F3} ms/tick (mod overhead around systems)");
+            foreach (var kv in _cost.OrderByDescending(k => k.Value).Take(45)) Log($"cost {kv.Value * ms:F3} ms/tick {kv.Key.Name}");
         }
 
         static void CostBegin(out long __state) => __state = System.Diagnostics.Stopwatch.GetTimestamp();

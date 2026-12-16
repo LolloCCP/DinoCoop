@@ -35,7 +35,7 @@ namespace DinoCoop
         static readonly int FastSaveLoad = (int)SystemCommandType.FastSaveLoad;
         static readonly int TimeControl = (int)SystemCommandType.TimeControl;
 
-        static HashSet<int> Ids(params string[] names)
+        public static HashSet<int> Ids(params string[] names)
         {
             var set = new HashSet<int>();
             foreach (var n in names)
@@ -49,7 +49,6 @@ namespace DinoCoop
             if (type == FastSaveLoad) return Route.Drop; // quick-load would fork the two games
             // menus pausing the game is per-PC UI state; real pause/speed changes are replicated
             if (type == TimeControl && param == (int)Utility.EnumsStorage.TimeScaleTaskType.ToggleWindow) return Route.Drop;
-            if (type == TimeControl && !Net.IsHost) return Route.Drop; // only the host pauses or changes speed
             return _local.Contains(type) ? Route.Local : Route.Replicate;
         }
     }
@@ -60,10 +59,16 @@ namespace DinoCoop
     {
         static bool Prefix(ComponentSystemGroup __instance)
         {
-            if (__instance is InitializationSystemGroup && __instance.World == Session.World) return Session.BeginFrame();
+            if (__instance is InitializationSystemGroup && __instance.World == Session.World)
+            {
+                bool run = Session.BeginFrame();
+                Jobs.Serial = Session.Active || Session.Armed;
+                return run;
+            }
             if (__instance is SimulationSystemGroup && __instance.World == Session.World)
             {
                 if (Session.Armed) Session.Reseed(0);
+                Jobs.Serial = Session.Active || Session.Armed;
                 return !Session.Active || Session.FrameRuns;
             }
             return true;
@@ -71,6 +76,7 @@ namespace DinoCoop
 
         static void Postfix(ComponentSystemGroup __instance)
         {
+            if (__instance is InitializationSystemGroup || __instance is SimulationSystemGroup) Jobs.Serial = false;
             if (__instance is SimulationSystemGroup && __instance.World == Session.World && Session.Active && Session.FrameRuns)
             {
                 Select.Display(__instance.EntityManager);
@@ -190,7 +196,10 @@ namespace DinoCoop
                     if (c.Type == (int)SystemCommandType.HealthBar) { View.BarKey(em, c.Param); continue; }
                     switch (Commands.Classify(c.Type, c.Param))
                     {
-                        case Route.Replicate: _send.Add(c); break;
+                        case Route.Replicate:
+                            if (Session.Me == 0 || Settings.Allowed(c.Type, Session.Rights)) _send.Add(c);
+                            else Ui.Denied(Settings.Needed(c.Type));
+                            break;
                         case Route.Local: _local.Add(c); break;
                     }
                 }

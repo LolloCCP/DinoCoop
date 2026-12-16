@@ -26,7 +26,7 @@ namespace DinoCoop
 
         static uint _seeded;
         public static ulong UsedThreads;
-        static readonly Dictionary<System.Type, uint> _salts = new Dictionary<System.Type, uint>();
+        static readonly Dictionary<System.Type, (uint salt, bool rendering)> _kinds = new Dictionary<System.Type, (uint, bool)>();
 
         public static void BeginSystem(SystemBase system)
         {
@@ -34,14 +34,15 @@ namespace DinoCoop
             OrderArchetypes(em);
             UseShared(em, Simulates(system.CheckedState()->m_SystemID));
             var type = system.GetType();
-            if (!_salts.TryGetValue(type, out uint salt))
+            if (!_kinds.TryGetValue(type, out var kind))
             {
-                salt = 2166136261u;
-                foreach (char c in type.FullName) salt = (salt ^ c) * 16777619u;
-                _salts[type] = salt;
+                kind = (2166136261u, type.Namespace == "Unity.Rendering");
+                foreach (char c in type.FullName) kind.salt = (kind.salt ^ c) * 16777619u;
+                _kinds[type] = kind;
             }
-            Session.Reseed(salt);
-            SeedThreadRandom(em, Session.FrameSeed(salt));
+            Jobs.Serial = !kind.rendering;
+            Session.Reseed(kind.salt);
+            if (!kind.rendering) SeedThreadRandom(em, Session.FrameSeed(kind.salt));
         }
 
         // The game seeds these once, from the clock, when the process starts: attack targets, training, workers
@@ -129,7 +130,7 @@ namespace DinoCoop
             }
             store->m_NextFreeEntityIndex = last;
             store->m_EntityCreateDestroyVersion++;
-            if (used > 0) Plugin.Log.LogWarning($"{used} entities already numbered above {first}: the games may drift apart");
+            if (used > 0) Plugin.Log.LogInfo($"{used} entities already numbered above {first}"); // after an earlier co-op game: drawing data and menu settings
         }
 
         // While playing, panels, camera and drawing create entities too, and differently on each PC. They take numbers below
@@ -151,6 +152,9 @@ namespace DinoCoop
                     s.GetType().Namespace != "Systems.DrawSystems" && s.GetType().Namespace != "Systems.InputSystems" &&
                     s.GetType().Namespace != "Systems.GameStateSystems" && s.GetType().Namespace != "Systems.IndicatorsSystems";
             CollectShared(em);
+            // a few numbers of an earlier co-op game are still taken, maybe on one PC only: start somewhere else each time
+            NextShared = GameNumbers + (int)(seed & 63) * 4096;
+            while (em.GetCheckedEntityDataAccess()->EntityComponentStore->m_EntityInChunkByEntity[NextShared].Chunk != null) NextShared++;
             CollectLocal(em);
         }
 
@@ -560,17 +564,22 @@ namespace DinoCoop
     }
 
     // Each system starts from the same state whatever this PC's panels, camera or drawing did before it: earlier jobs are
-    // finished (without worker threads they otherwise run whenever somebody needs them) and its dice are its own.
+    // finished and its dice are its own.
     [HarmonyPatch(typeof(SystemBase), nameof(SystemBase.Update))]
     static class SystemIsolationPatch
     {
-        static void Prefix(SystemBase __instance)
+        static void Prefix(SystemBase __instance, out bool __state)
         {
-            if ((Session.Active || Session.Armed) && __instance.World == Session.World) Determinism.BeginSystem(__instance);
+            __state = Jobs.Serial;
+            if (!(Session.Active || Session.Armed) || __instance.World != Session.World) return;
+            long t = System.Diagnostics.Stopwatch.GetTimestamp();
+            Determinism.BeginSystem(__instance);
+            SelfTest.Overhead += System.Diagnostics.Stopwatch.GetTimestamp() - t;
         }
 
-        static void Postfix(SystemBase __instance)
+        static void Postfix(SystemBase __instance, bool __state)
         {
+            Jobs.Serial = __state;
             if ((Session.Active || Session.Armed) && __instance.World == Session.World)
             {
                 __instance.EntityManager.CompleteAllJobs();

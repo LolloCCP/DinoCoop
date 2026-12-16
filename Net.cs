@@ -25,12 +25,34 @@ namespace DinoCoop
         static Callback<P2PSessionRequest_t> _p2pReq;
         static Callback<GameRichPresenceJoinRequested_t> _rpJoin;
         static readonly byte[] _buf = new byte[64 * 1024];
+        static readonly List<int> _pings = new List<int>();
+        static float _nextPing;
         static readonly Queue<byte[]> _backlog = new Queue<byte[]>(); // refused by Steam (its send queue is full), in order
+
+        // Round trip in ms: one of the fastest of the last few, so that hiccups (loading screens) do not count. -1: not known yet.
+        public static int Ping
+        {
+            get
+            {
+                if (_pings.Count == 0) return -1;
+                var sorted = new List<int>(_pings);
+                sorted.Sort();
+                return sorted[sorted.Count / 4];
+            }
+        }
+
+        public static void OnPong(int ms)
+        {
+            if (_pings.Count == 9) _pings.RemoveAt(0);
+            _pings.Add(ms);
+        }
+
+        public static string PeerName => !Ready || Link.On ? "partner" : SteamFriends.GetFriendPersonaName(Peer);
 
         // Steam is initialized by the game itself; wait until it is.
         public static bool TryInit()
         {
-            if (_init) return true;
+            if (_init || Link.On) return true;
             try { SteamUser.GetSteamID(); }
             catch { return false; }
             _created = Callback<LobbyCreated_t>.Create(OnCreated);
@@ -84,6 +106,7 @@ namespace DinoCoop
 
         public static void Leave()
         {
+            if (Link.On) return;
             if (Peer != CSteamID.Nil) SteamNetworking.CloseP2PSessionWithUser(Peer);
             if (Lobby != CSteamID.Nil) SteamMatchmaking.LeaveLobby(Lobby);
             if (IsHost) SteamFriends.ClearRichPresence();
@@ -98,6 +121,21 @@ namespace DinoCoop
             Peer = who;
             Proto.PeerVersion = null;
             _backlog.Clear();
+            _pings.Clear();
+        }
+
+        public static void Connected(CSteamID who)
+        {
+            SetPeer(who);
+            Status = PeerName + " joined";
+            Proto.SendHello(); // theirs was ignored if it arrived before this
+        }
+
+        public static void PeerLeft()
+        {
+            Status = "Partner left the lobby";
+            SetPeer(CSteamID.Nil);
+            Session.Stop("partner left");
         }
 
         static bool IsLobbyMember(CSteamID who)
@@ -143,17 +181,9 @@ namespace DinoCoop
             var who = new CSteamID(r.m_ulSteamIDUserChanged);
             var change = (EChatMemberStateChange)r.m_rgfChatMemberStateChange;
             if (IsHost && (change & EChatMemberStateChange.k_EChatMemberStateChangeEntered) != 0)
-            {
-                SetPeer(who);
-                Status = SteamFriends.GetFriendPersonaName(Peer) + " joined";
-                Proto.SendHello(); // theirs was ignored if it arrived before this
-            }
+                Connected(who);
             else if (who == Peer && (change & EChatMemberStateChange.k_EChatMemberStateChangeEntered) == 0)
-            {
-                Status = "Partner left the lobby";
-                SetPeer(CSteamID.Nil);
-                Session.Stop("partner left");
-            }
+                PeerLeft();
         }
 
         public static void Send(byte[] data, int len)
@@ -165,23 +195,36 @@ namespace DinoCoop
             _backlog.Enqueue(copy);
         }
 
-        static bool SendNow(byte[] data, int len) =>
-            SteamNetworking.SendP2PPacket(Peer, data, (uint)len, EP2PSend.k_EP2PSendReliable, Channel);
+        static bool SendNow(byte[] data, int len)
+        {
+            if (!Link.On) return SteamNetworking.SendP2PPacket(Peer, data, (uint)len, EP2PSend.k_EP2PSendReliable, Channel);
+            Link.Send(data, len);
+            return true;
+        }
+
+        public static void Dispatch(byte[] data, int len)
+        {
+            LastRecv = UnityEngine.Time.realtimeSinceStartup;
+            using (var r = new BinaryReader(new MemoryStream(data, 0, len)))
+                try { OnMessage?.Invoke(r); }
+                catch (Exception e) { Plugin.Log.LogError("Bad packet: " + e); }
+        }
 
         public static void Pump()
         {
+            if (Ready && UnityEngine.Time.realtimeSinceStartup >= _nextPing)
+            {
+                _nextPing = UnityEngine.Time.realtimeSinceStartup + 1f;
+                Proto.SendPing();
+            }
+            if (Link.On) { Link.Pump(); return; }
             if (!_init) return;
             while (_backlog.Count > 0 && SendNow(_backlog.Peek(), _backlog.Peek().Length)) _backlog.Dequeue();
             while (SteamNetworking.IsP2PPacketAvailable(out uint size, Channel))
             {
                 if (!SteamNetworking.ReadP2PPacket(_buf, (uint)_buf.Length, out uint read, out CSteamID from, Channel)) break;
                 if (from != Peer) continue; // only our partner may drive the simulation
-                LastRecv = UnityEngine.Time.realtimeSinceStartup;
-                using (var r = new BinaryReader(new MemoryStream(_buf, 0, (int)read)))
-                {
-                    try { OnMessage?.Invoke(r); }
-                    catch (Exception e) { Plugin.Log.LogError("Bad packet: " + e); }
-                }
+                Dispatch(_buf, (int)read);
             }
         }
     }

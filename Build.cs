@@ -39,6 +39,7 @@ namespace DinoCoop
         static readonly List<Entity>[] _owned = { new List<Entity>(), new List<Entity>() };
         static readonly List<Entity> _hidden = new List<Entity>();
         static EntityQuery _ghosts;
+        static bool _skipped;
 
         // what this PC shows of its own placement, kept while the partner's state runs
         static NativeUniformFlags<ConstructionCellType, ConstructionCellTypeConverter> _overlay;
@@ -47,11 +48,15 @@ namespace DinoCoop
         static Vector4 _cursor;
 
         [HarmonyPrefix, HarmonyPatch("OnUpdateSimulation")]
-        static void Prefix(ConstructionSystem __instance)
+        static bool Prefix(ConstructionSystem __instance)
         {
             var s = __instance;
-            if (!Session.Active) { if (_parked != null) Drop(s); return; }
+            _skipped = false;
+            if (!Session.Active) { if (_parked != null) Drop(s); return true; }
             int p = Session.ActivePlayer;
+            // Checking every cell around a ghost is the most expensive thing in the game. Nobody did anything: look again
+            // only on every fourth tick, in case something else now stands there. The same ticks on both PCs.
+            if (p == _inSys && Session.Tick % 4 != 0 && Session.Tick - Session.LastExec > 3 && !s.HasSingleton<Systems.StartDisasterSingleton>()) { _skipped = true; return false; }
             if (_inSys < 0) _inSys = p;
             if (p != _inSys)
             {
@@ -72,13 +77,14 @@ namespace DinoCoop
             _offW = Shader.GetGlobalFloat(ConstructionSystem.BuildOffsetW);
             _offL = Shader.GetGlobalFloat(ConstructionSystem.BuildOffsetL);
             _cursor = Shader.GetGlobalVector(ConstructionSystem.CursorWorldPosition);
+            return true;
         }
 
         // a finalizer, not a postfix: the hidden ghosts must come back even if the update threw
         [HarmonyFinalizer, HarmonyPatch("OnUpdateSimulation")]
         static void Finalizer(ConstructionSystem __instance)
         {
-            if (!Session.Active || _inSys < 0) return;
+            if (!Session.Active || _inSys < 0 || _skipped) return;
             var em = __instance.EntityManager;
             if (_ghosts == default)
                 _ghosts = em.CreateEntityQuery(new EntityQueryDesc

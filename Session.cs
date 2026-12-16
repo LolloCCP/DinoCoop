@@ -18,6 +18,9 @@ namespace DinoCoop
     // Entity reference that survives the trip to the other PC (Entity indices diverge between peers).
     public struct Target { public byte Kind; public int Id; public float3 Pos; } // 0 none, 1 coop id, 2 exact position
 
+    // What both PCs must agree on before the first tick.
+    public struct GameStart { public uint Seed; public int Rate, Delay; public Right Rights; }
+
     public struct CamSnap
     {
         public bool Valid;
@@ -41,7 +44,8 @@ namespace DinoCoop
     // Local commands are scheduled Delay ticks ahead so the network round trip is hidden.
     public static class Session
     {
-        public static int Delay = 6; // set with the rate in Arm: always a tenth of a second
+        public static int Delay = 6; // ticks from an order to its execution
+        public static Right Rights;  // what the partner may do; changes on the same tick on both PCs
         public const int HashEvery = 30;
         public static int TickRate = 60;
         public static bool Active;
@@ -49,6 +53,7 @@ namespace DinoCoop
         public static int Tick;
         public static uint Seed;
         public static string Desync;
+        public static float DesyncAt;
         public static string Message = "";
         public static float WaitingSince = -1;
         static bool _stallLogged;
@@ -95,26 +100,6 @@ namespace DinoCoop
         public static bool Armed;
         public static float ArmedSince;
 
-        static int _savedWorkers = -1;
-
-        // The game fills hundreds of containers from parallel jobs; the order depends on thread timing and
-        // core count, which differs between PCs. With no worker threads every job runs in the same order.
-        static void SingleThreadJobs(bool on)
-        {
-            if (on && _savedWorkers < 0)
-            {
-                _savedWorkers = Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount;
-                try { Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount = 0; }
-                catch (Exception e) { Plugin.Log.LogWarning("0 job workers refused, using 1: " + e.Message); Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount = 1; }
-                Plugin.Log.LogInfo($"Job workers {_savedWorkers} -> {Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount}");
-            }
-            else if (!on && _savedWorkers >= 0)
-            {
-                Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount = _savedWorkers;
-                _savedWorkers = -1;
-            }
-        }
-
         // Same starting point on both PCs for this frame, then the simulation may run.
         static bool RunFrame(uint salt)
         {
@@ -124,14 +109,22 @@ namespace DinoCoop
             return FrameRuns = true;
         }
 
-        public static void Arm(uint seed, int rate)
+        // Half the round trip, a frame on each side and some room for jitter; a tenth of a second if the ping is unknown.
+        public static int DelayFor(int chosenMs, int ping, int rate)
+        {
+            int ms = chosenMs > 0 ? chosenMs : ping < 0 ? 100 : Math.Min(ping, 600) / 2 + 25;
+            return Math.Max(2, (ms * rate + 999) / 1000 + (chosenMs > 0 ? 0 : 1));
+        }
+
+        public static void Arm(GameStart g)
         {
             Stop("loading shared save");
-            SingleThreadJobs(true);
             Me = Loopback ? SelfTest.Me : Net.IsHost ? 0 : 1;
-            Seed = seed;
-            TickRate = rate;
-            Delay = Math.Max(2, rate / 10);
+            Seed = g.Seed;
+            TickRate = g.Rate;
+            Delay = g.Delay;
+            Rights = g.Rights;
+            LastExec = 0;
             Tick = 0; // the loading frames are seeded with it
             _remoteTick = Delay;
             _remoteAhead = 0;
@@ -152,6 +145,7 @@ namespace DinoCoop
         static void Begin()
         {
             Armed = false;
+            _sentRights = Rights;
             Determinism.SplitNumbers(World.EntityManager, Seed);
             Ids.Reset(World.EntityManager);
             Select.Reset();
@@ -171,8 +165,9 @@ namespace DinoCoop
             _paceStart = -1;
             _slowWindows = 0;
             Active = true;
-            Message = "Co-op running";
-            Plugin.Log.LogInfo($"Lockstep started seed={Seed} rate={TickRate} host={Net.IsHost}");
+            Message = "";
+            Plugin.Log.LogInfo(Jobs.Summary);
+            Plugin.Log.LogInfo($"Lockstep started seed={Seed} rate={TickRate} delay={Delay} host={Net.IsHost} partner may={Rights}");
         }
 
         public static void Stop(string reason, bool notify = false)
@@ -180,7 +175,6 @@ namespace DinoCoop
             bool busy = Active || Armed || Transfer.Busy;
             Armed = false; // never leave the clock frozen
             Transfer.Cancel();
-            SingleThreadJobs(false);
             if (!busy) return;
             if (notify) Proto.SendStop(reason);
             if (!Active) { Message = "Co-op stopped: " + reason; Plugin.Log.LogInfo(Message); return; }
@@ -263,8 +257,8 @@ namespace DinoCoop
             {
                 ulong h = Ids.Hash(em);
                 string line = $"tick {Tick} hash {h:X16} units {Ids.Count} speed {SpeedMultiplier()} elapsed {em.World.Time.ElapsedTime:F3} next {Determinism.NextShared}";
-                if (Loopback) SelfTest.Log(line);
-                else
+                if (SelfTest.Enabled) SelfTest.Log(line);
+                if (!Loopback)
                 {
                     Plugin.Log.LogInfo(line); // compare with the partner's log to see where the games diverge
                     RecordHash(Me, Tick, h);
@@ -274,13 +268,15 @@ namespace DinoCoop
 
             var mine = new TickInput { Snap = LocalInput, Ray = Ids.ToTarget(em, LocalInput.rayObject), Cam = CaptureCamera(em), NextNumber = Determinism.NextShared, Ahead = Ahead };
             mine.Cmds.AddRange(localCmds);
-            if (Net.IsHost && TooSlow()) mine.Cmds.Add(new Cmd { Type = SetRate, Param = TickRate / 2 });
+            if (Link.On) SelfTest.LinkScript(em, Tick, mine);
+            if (Net.IsHost && Settings.Rights != _sentRights) mine.Cmds.Add(new Cmd { Type = SetRights, Param = (int)(_sentRights = Settings.Rights) });
+            if (Net.IsHost && Settings.AutoRate.Value && TooSlow()) mine.Cmds.Add(new Cmd { Type = SetRate, Param = TickRate / 2 });
             if (Loopback) // the same two players whichever of them this PC is
             {
                 mine = new TickInput { NextNumber = mine.NextNumber }; // not this PC's mouse: two runs could not match
                 SelfTest.ExtraInput(Tick + Delay, mine);
-                _in[1][Tick + Delay] = mine;
-                _in[0][Tick + Delay] = SelfTest.PartnerInput(Tick + Delay, mine.NextNumber);
+                _in[1][Tick + Delay] = Proto.ThroughWire(mine);
+                _in[0][Tick + Delay] = Proto.ThroughWire(SelfTest.PartnerInput(Tick + Delay, mine.NextNumber));
             }
             else
             {
@@ -302,13 +298,23 @@ namespace DinoCoop
                 Application.targetFrameRate = TickRate;
                 Plugin.Log.LogInfo($"Tick {Tick}: now {TickRate} ticks/s, one of the PCs can't keep up");
             }
+            int rights = a.Cmds.FindIndex(c => c.Type == SetRights);
+            if (rights >= 0)
+            {
+                Rights = (Right)a.Cmds[rights].Param;
+                a.Cmds.RemoveAt(rights);
+                Plugin.Log.LogInfo($"Tick {Tick}: partner may {Rights}");
+                if (Me == 1) Ui.Toast("The host changed what you may do");
+            }
+            int refused = b.Cmds.RemoveAll(NotForPartner); // checked on both PCs, whatever the partner's mod sends
+            if (refused > 0) Plugin.Log.LogInfo($"Tick {Tick}: {refused} order(s) of the partner refused");
             if (a.Cmds.Count > 0) _queue[0].Enqueue(a);
             if (b.Cmds.Count > 0) _queue[1].Enqueue(b);
 
             // One player's batch per tick: selection and input state are a single shared resource.
             int p = _queue[0].Count > 0 && _queue[1].Count > 0 ? (Tick & 1) : _queue[0].Count > 0 ? 0 : _queue[1].Count > 0 ? 1 : -1;
             TickInput exec = p >= 0 ? _queue[p].Dequeue() : null;
-            if (p >= 0) _activePlayer = p;
+            if (p >= 0) { _activePlayer = p; LastExec = Tick; }
             var src = exec ?? (_activePlayer == 0 ? a : b);
 
             Shared = src.Snap;
@@ -320,7 +326,10 @@ namespace DinoCoop
             Tick++;
         }
 
-        const int SetRate = -1; // a command of ours, next to the game's own types
+        const int SetRate = -1, SetRights = -2; // commands of ours, next to the game's own types
+        static Right _sentRights;
+        static readonly Predicate<Cmd> NotForPartner = c => c.Type < 0 || !Settings.Allowed(c.Type, Rights);
+        public static int LastExec; // the last tick that ran somebody's commands
         static float _paceStart;
         static int _paceTick, _slowWindows;
 
@@ -367,6 +376,7 @@ namespace DinoCoop
                 if (h0 != h1 && Desync == null)
                 {
                     Desync = $"DESYNC at tick {tick}";
+                    DesyncAt = Time.realtimeSinceStartup;
                     Plugin.Log.LogError($"{Desync}: host {h0:X16} client {h1:X16}");
                 }
             }
