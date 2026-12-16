@@ -147,7 +147,7 @@ namespace DinoCoop
             _shared = false;
             _simulates.Clear();
             foreach (var s in em.World.Systems)
-                _simulates[s.CheckedState()->m_SystemID] = s.GetType().Assembly == typeof(MoveSystem).Assembly && !(s is CameraControllerSystem) && !(s is GameCursorSystem) && s.GetType().Name != "MinimapSystem" && s.GetType().Name != "AudioBridge" && s.GetType().Name != "AdviceTriggerSystem" &&
+                _simulates[s.CheckedState()->m_SystemID] = s.GetType().Assembly == typeof(MoveSystem).Assembly && !(s is CameraControllerSystem) && !(s is GameCursorSystem) && !(s is SaveLoadSystem) && s.GetType().Name != "MinimapSystem" && s.GetType().Name != "AudioBridge" && s.GetType().Name != "AdviceTriggerSystem" &&
                     s.GetType().Namespace != "Systems.DrawSystems" && s.GetType().Namespace != "Systems.InputSystems" &&
                     s.GetType().Namespace != "Systems.GameStateSystems" && s.GetType().Namespace != "Systems.IndicatorsSystems";
             CollectShared(em);

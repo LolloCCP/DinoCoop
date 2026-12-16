@@ -16,7 +16,7 @@ namespace DinoCoop
     // "warm=<seconds>" first plays that long without co-op and then reloads, like a real host; without it the run
     // is like a partner joining from the menu. "detail=<n>" hashes every component type during n ticks from "detailfrom=<tick>" (0).
     // "rows=<Type>,<Type>" also lists the raw values of those components.
-    // "noise=1" moves the camera and the cursor around and keeps creating and destroying entities only this PC has, like its panels do. "fast=1" runs unthrottled.
+    // "noise=1" moves the camera and the cursor around and keeps creating and destroying entities only this PC has, like its panels do, and saves once. "fast=1" runs unthrottled.
     // "army=1": both players send all troops somewhere every 600 ticks. "me=0" sees the same game as the host (1: as the partner).
     // "drift=1" pretends the partner's entity numbers are off now and then. "numbers=1" lists which system creates which entities.
     // "rate=<n>" sets the ticks per second. "speed=1" plays at the game's top speed and the partner does nothing else.
@@ -114,6 +114,7 @@ namespace DinoCoop
             if (Session.Active && !_clock.IsRunning)
             {
                 _clock.Start();
+                CheckCamera(Session.MainCamera(Session.World.EntityManager));
                 if (_profile) StartProfile();
             }
             if (_fast && Session.Active) Application.targetFrameRate = -1;
@@ -121,6 +122,11 @@ namespace DinoCoop
             {
                 var em = Session.World.EntityManager;
                 LookAround(em);
+                if (!_saved && Session.Tick >= 700) // like an autosave, which each PC does at its own time
+                {
+                    _saved = true;
+                    em.SetComponentData(em.CreateEntity(typeof(SaveRequest)), new SaveRequest { SaveName = TestSave, IsAutoSave = true });
+                }
                 for (int n = _dice.Next(6); n > 0; n--) _local.Add(em.CreateEntity());
                 while (_local.Count > 40 || _local.Count > 0 && _dice.Next(3) == 0)
                 {
@@ -136,11 +142,37 @@ namespace DinoCoop
                     Log($"cost {kv.Value * 1000.0 / System.Diagnostics.Stopwatch.Frequency / Session.Tick:F3} ms/tick {kv.Key.Name}");
                 if (Numbers != null) File.WriteAllText(_out + ".numbers", Numbers.ToString());
                 if (_damagedBars != null) View.Settings(Session.World.EntityManager).alwaysEnableDamagedBars = _damagedBars.Value;
+                if (_saved)
+                {
+                    var f = new FileInfo(UI.Profiles.CurrentProfilePath + TestSave);
+                    Log($"{(f.Exists && f.Length > 0 ? "ok" : "FAILED")}: saved alone while playing");
+                    f.Delete();
+                    File.Delete(f.FullName + ".dat");
+                }
                 File.Delete(ConfigPath);
                 Application.Quit();
             }
         }
 
+        // A partner with a bigger screen: box selection must see their pixels here, and this PC's camera must come back.
+        static void CheckCamera(Camera cam)
+        {
+            int w = cam.pixelWidth, h = cam.pixelHeight, bigW = Screen.width + 640, bigH = Screen.height + 360;
+            var before = cam.projectionMatrix;
+            var rect = cam.rect;
+            cam.pixelRect = new Rect(0, 0, bigW, bigH);
+            string plain = $"{cam.pixelWidth}x{cam.pixelHeight}"; // what 1.0.0 got
+            cam.rect = rect;
+            var old = SelectionCameraPatch.Use(cam, new CamSnap { Pos = cam.transform.position, Rot = cam.transform.rotation, Fov = cam.fieldOfView, Aspect = (float)bigW / bigH, W = bigW, H = bigH });
+            bool used = cam.pixelWidth == bigW && cam.pixelHeight == bigH;
+            string got = $"{cam.pixelWidth}x{cam.pixelHeight}";
+            SelectionCameraPatch.Restore(old);
+            bool back = cam.pixelWidth == w && cam.pixelHeight == h && cam.projectionMatrix == before;
+            Log($"{(used && back ? "ok" : "FAILED")}: partner camera {bigW}x{bigH} on {w}x{h}: got {got}, pixelRect alone {plain}, restored {back}");
+        }
+
+        const string TestSave = "DinoCoopSelfTest";
+        static bool _saved;
         static bool? _damagedBars; // the real option, put back at the end
 
         // This PC's player looks elsewhere and points at things.

@@ -4,6 +4,8 @@ Unofficial 2-player co-op mod for **Diplomacy is Not an Option**. One player hos
 through a Steam invite, and both control **the same faction** in the host's game.
 
 > Experimental. Not affiliated with or endorsed by Door 407. Back up your saves.
+>
+> Only join people you trust: the host's save is loaded on your PC, and the game's save format can carry harmful code.
 
 ## Install (both players)
 
@@ -32,7 +34,7 @@ From then on, every order either player gives runs on both PCs.
 
 ### Things to know
 - One shared army, but each player has their own selection, building placement, camera and menus.
-- Opening a menu no longer pauses. Pause and game speed affect both players. Quick-load is disabled.
+- Opening a menu no longer pauses. Only the host can pause or change the game speed; it affects both players. Quick-load is disabled.
 - If either PC lags, both slow down; if it stays too slow for 15 s, the game drops from 60 to 30 ticks per second. If the partner disconnects for 30 s, co-op stops.
 - Each start overwrites a save slot called `DinoCoop` on both PCs.
 - A yellow **DESYNC** banner means the two games stopped matching. The host clicks

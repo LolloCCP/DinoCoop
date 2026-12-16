@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using Steamworks;
 
@@ -24,6 +25,7 @@ namespace DinoCoop
         static Callback<P2PSessionRequest_t> _p2pReq;
         static Callback<GameRichPresenceJoinRequested_t> _rpJoin;
         static readonly byte[] _buf = new byte[64 * 1024];
+        static readonly Queue<byte[]> _backlog = new Queue<byte[]>(); // refused by Steam (its send queue is full), in order
 
         // Steam is initialized by the game itself; wait until it is.
         public static bool TryInit()
@@ -59,7 +61,9 @@ namespace DinoCoop
 
         public static void Join(CSteamID lobby, string via)
         {
+            if (lobby == Lobby) return; // the same invite clicked twice
             Plugin.Log.LogInfo($"Joining lobby {lobby} via {via}");
+            Session.Stop("joining another lobby", notify: true);
             Leave();
             Status = "Joining...";
             SteamMatchmaking.JoinLobby(lobby);
@@ -83,9 +87,17 @@ namespace DinoCoop
             if (Peer != CSteamID.Nil) SteamNetworking.CloseP2PSessionWithUser(Peer);
             if (Lobby != CSteamID.Nil) SteamMatchmaking.LeaveLobby(Lobby);
             if (IsHost) SteamFriends.ClearRichPresence();
-            Lobby = Peer = CSteamID.Nil;
+            Lobby = CSteamID.Nil;
+            SetPeer(CSteamID.Nil);
             IsHost = false;
             Status = "Not in a lobby";
+        }
+
+        static void SetPeer(CSteamID who)
+        {
+            Peer = who;
+            Proto.PeerVersion = null;
+            _backlog.Clear();
         }
 
         static bool IsLobbyMember(CSteamID who)
@@ -120,7 +132,7 @@ namespace DinoCoop
             var owner = SteamMatchmaking.GetLobbyOwner(Lobby);
             if (owner == SteamUser.GetSteamID()) return; // host entering its own lobby
             IsHost = false;
-            Peer = owner;
+            SetPeer(owner);
             Status = "Joined " + SteamFriends.GetFriendPersonaName(Peer);
             Proto.SendHello();
         }
@@ -132,13 +144,14 @@ namespace DinoCoop
             var change = (EChatMemberStateChange)r.m_rgfChatMemberStateChange;
             if (IsHost && (change & EChatMemberStateChange.k_EChatMemberStateChangeEntered) != 0)
             {
-                Peer = who;
+                SetPeer(who);
                 Status = SteamFriends.GetFriendPersonaName(Peer) + " joined";
+                Proto.SendHello(); // theirs was ignored if it arrived before this
             }
             else if (who == Peer && (change & EChatMemberStateChange.k_EChatMemberStateChangeEntered) == 0)
             {
                 Status = "Partner left the lobby";
-                Peer = CSteamID.Nil;
+                SetPeer(CSteamID.Nil);
                 Session.Stop("partner left");
             }
         }
@@ -146,12 +159,19 @@ namespace DinoCoop
         public static void Send(byte[] data, int len)
         {
             if (Peer == CSteamID.Nil) return;
-            SteamNetworking.SendP2PPacket(Peer, data, (uint)len, EP2PSend.k_EP2PSendReliable, Channel);
+            if (_backlog.Count == 0 && SendNow(data, len)) return;
+            var copy = new byte[len];
+            Buffer.BlockCopy(data, 0, copy, 0, len);
+            _backlog.Enqueue(copy);
         }
+
+        static bool SendNow(byte[] data, int len) =>
+            SteamNetworking.SendP2PPacket(Peer, data, (uint)len, EP2PSend.k_EP2PSendReliable, Channel);
 
         public static void Pump()
         {
             if (!_init) return;
+            while (_backlog.Count > 0 && SendNow(_backlog.Peek(), _backlog.Peek().Length)) _backlog.Dequeue();
             while (SteamNetworking.IsP2PPacketAvailable(out uint size, Channel))
             {
                 if (!SteamNetworking.ReadP2PPacket(_buf, (uint)_buf.Length, out uint read, out CSteamID from, Channel)) break;

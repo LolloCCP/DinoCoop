@@ -59,7 +59,7 @@ namespace DinoCoop
         public static bool CamOverride;            // true on ticks that execute a command batch
         public static bool FrameRuns;
 
-        public static int Me => Loopback ? SelfTest.Me : Net.IsHost ? 0 : 1;
+        public static int Me; // set in Arm: cleaning up after co-op still needs it when the lobby is already gone
         static int _activePlayer;
         public static int ActivePlayer => _activePlayer; // whose commands and input the sim used last
         static readonly Dictionary<int, TickInput>[] _in = { new Dictionary<int, TickInput>(), new Dictionary<int, TickInput>() };
@@ -84,7 +84,8 @@ namespace DinoCoop
         {
             if (!Net.IsHost) return "Only the host starts the game";
             if (!Net.Ready) return "No partner in the lobby yet";
-            if (Proto.PeerVersion != null && Proto.PeerVersion != Plugin.Version + " / game " + Application.version) return "Both players need the same mod and game version";
+            if (Proto.PeerVersion == null) return "Waiting for the partner's mod version";
+            if (Proto.PeerVersion != Plugin.Version + " / game " + Application.version) return "Both players need the same mod and game version";
             if (!InGame()) return "Start or load a mission first";
             return null;
         }
@@ -92,6 +93,7 @@ namespace DinoCoop
         // A shared save is loading: run with frozen time, constant RNG and no player input until the
         // loaded game's first frame, then start lockstep there. Both PCs therefore start identically.
         public static bool Armed;
+        public static float ArmedSince;
 
         static int _savedWorkers = -1;
 
@@ -126,6 +128,7 @@ namespace DinoCoop
         {
             Stop("loading shared save");
             SingleThreadJobs(true);
+            Me = Loopback ? SelfTest.Me : Net.IsHost ? 0 : 1;
             Seed = seed;
             TickRate = rate;
             Delay = Math.Max(2, rate / 10);
@@ -139,6 +142,7 @@ namespace DinoCoop
             _sawUnload = !InGame();
             Loading = false;
             Armed = true;
+            ArmedSince = Time.realtimeSinceStartup;
             Message = "Loading the host's game...";
         }
 
@@ -173,10 +177,13 @@ namespace DinoCoop
 
         public static void Stop(string reason, bool notify = false)
         {
+            bool busy = Active || Armed || Transfer.Busy;
             Armed = false; // never leave the clock frozen
-            if (!Active) { SingleThreadJobs(false); return; }
+            Transfer.Cancel();
             SingleThreadJobs(false);
+            if (!busy) return;
             if (notify) Proto.SendStop(reason);
+            if (!Active) { Message = "Co-op stopped: " + reason; Plugin.Log.LogInfo(Message); return; }
             try { if (InGame()) Select.End(World.EntityManager); }
             catch (Exception e) { Plugin.Log.LogWarning("Restoring own selection failed: " + e.Message); }
             Active = false;

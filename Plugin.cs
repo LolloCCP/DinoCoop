@@ -8,7 +8,7 @@ namespace DinoCoop
     [BepInPlugin("lollo.dino.coop", "DINO Co-op", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
         public static ManualLogSource Log;
 
         void Awake()
@@ -37,6 +37,8 @@ namespace DinoCoop
         {
             if (Input.GetKeyDown(KeyCode.F8)) _show = !_show;
             if (Session.World != null && !Session.InGame()) SystemStatePatch.Capture(Session.World);
+            if (Session.Active && !Session.InGame()) Session.Stop("left the mission", notify: true);
+            if (Session.Armed && Time.realtimeSinceStartup - Session.ArmedSince > 180f) Session.Stop("the shared save did not load", notify: true);
             SelfTest.Update();
             if (!Net.TryInit()) return;
             Net.Pump();
@@ -58,13 +60,25 @@ namespace DinoCoop
             if (_banner == null)
                 _banner = new GUIStyle(GUI.skin.label) { fontSize = 15, fontStyle = FontStyle.Bold, wordWrap = true, normal = { textColor = Color.yellow } };
             if (_show) _win = GUILayout.Window(0x0C00, _win, Window, "DINO Co-op " + Plugin.Version + "  (F8)");
+            else
+            {
+                GUILayout.BeginArea(new Rect(20, 80, 360, 120));
+                Warnings();
+                GUILayout.EndArea();
+            }
         }
 
-        void Window(int id)
+        // Also shown while the window is hidden.
+        void Warnings()
         {
             if (Session.Desync != null) GUILayout.Label(Session.Desync + " - games have diverged (see BepInEx log)", _banner);
             if (Session.Active && Session.WaitingSince > 0 && Time.realtimeSinceStartup - Session.WaitingSince > 1f)
                 GUILayout.Label("Waiting for partner...", _banner);
+        }
+
+        void Window(int id)
+        {
+            Warnings();
             GUILayout.Label("Lobby: " + Net.Status);
             if (Proto.PeerVersion != null) GUILayout.Label("Partner mod: " + Proto.PeerVersion);
             if (Session.Message != "") GUILayout.Label(Session.Message);

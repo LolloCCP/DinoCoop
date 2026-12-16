@@ -232,38 +232,49 @@ namespace DinoCoop
         }.Select(t => (MethodBase)AccessTools.Method(t, "OnUpdateSimulation"));
 
         static void Prefix() { if (Session.Active) PlayerInputSystem.PlayerInputState = Session.Shared; }
-        static void Postfix() { if (Session.Active) PlayerInputSystem.PlayerInputState = Session.LocalInput; }
+        static void Finalizer() { if (Session.Active) PlayerInputSystem.PlayerInputState = Session.LocalInput; }
     }
 
     // Box/screen selection projects units with the camera: use the issuing player's camera and screen size.
     [HarmonyPatch(typeof(ObjectSelectionSystem), "OnUpdateSimulation")]
     static class SelectionCameraPatch
     {
-        struct Saved { public Camera Cam; public Vector3 Pos; public Quaternion Rot; public float Fov; public Rect Pixel; }
+        public struct Saved { public Camera Cam; public Vector3 Pos; public Quaternion Rot; public float Fov; public Rect Rect; public RenderTexture Target, Screen; }
 
         static void Prefix(ObjectSelectionSystem __instance, out Saved __state)
         {
             __state = default;
             if (!Session.Active || !Session.CamOverride) return;
             var cam = Session.MainCamera(__instance.EntityManager);
-            if (cam == null) return;
-            var t = cam.transform;
-            __state = new Saved { Cam = cam, Pos = t.position, Rot = t.rotation, Fov = cam.fieldOfView, Pixel = cam.pixelRect };
-            var s = Session.SharedCam;
-            t.SetPositionAndRotation(s.Pos, s.Rot);
-            cam.fieldOfView = s.Fov;
-            cam.pixelRect = new Rect(0, 0, s.W, s.H);
-            cam.aspect = s.Aspect;
+            if (cam != null) __state = Use(cam, Session.SharedCam);
         }
 
-        static void Postfix(Saved __state)
+        static void Finalizer(Saved __state) => Restore(__state);
+
+        public static Saved Use(Camera cam, CamSnap s)
         {
-            var cam = __state.Cam;
+            var t = cam.transform;
+            var old = new Saved { Cam = cam, Pos = t.position, Rot = t.rotation, Fov = cam.fieldOfView, Rect = cam.rect, Target = cam.targetTexture };
+            // Unity cuts a camera's pixel size down to this PC's window: borrow a target of the issuing player's size (never drawn to)
+            old.Screen = RenderTexture.GetTemporary(s.W, s.H, 0);
+            cam.targetTexture = old.Screen;
+            cam.rect = new Rect(0, 0, 1, 1);
+            t.SetPositionAndRotation(s.Pos, s.Rot);
+            cam.fieldOfView = s.Fov;
+            cam.aspect = s.Aspect;
+            return old;
+        }
+
+        public static void Restore(Saved old)
+        {
+            var cam = old.Cam;
             if (cam == null) return;
-            cam.transform.SetPositionAndRotation(__state.Pos, __state.Rot);
-            cam.fieldOfView = __state.Fov;
-            cam.pixelRect = __state.Pixel;
+            cam.targetTexture = old.Target;
+            cam.rect = old.Rect;
+            cam.transform.SetPositionAndRotation(old.Pos, old.Rot);
+            cam.fieldOfView = old.Fov;
             cam.ResetAspect();
+            RenderTexture.ReleaseTemporary(old.Screen);
         }
     }
 

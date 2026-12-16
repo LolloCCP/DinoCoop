@@ -21,6 +21,7 @@ namespace DinoCoop
         static int _inReceived, _saveLen;
         static uint _seed;
         static int _rate;
+        static float _savedAt;
         static EntityQuery _saveQuery;
 
         public static float Progress => _inData != null ? (float)_inReceived / _inData.Length
@@ -35,12 +36,34 @@ namespace DinoCoop
         {
             var err = Session.CanHost();
             if (err != null) { Session.Message = err; return; }
+            if (_saveQuery == default) _saveQuery = Em.CreateEntityQuery(ComponentType.ReadOnly<SaveRequest>());
+            if (!_saveQuery.IsEmptyIgnoreFilter) { Session.Message = "The game is saving, try again in a moment"; return; }
             Session.Stop("restarting", notify: false);
+            // an old save must never pass for the new one if saving fails
+            File.Delete(Path(""));
+            File.Delete(Path(".dat"));
             var e = Em.CreateEntity(typeof(SaveRequest));
             Em.SetComponentData(e, new SaveRequest { SaveName = SaveName, IsAutoSave = true });
-            if (_saveQuery == default) _saveQuery = Em.CreateEntityQuery(ComponentType.ReadOnly<SaveRequest>());
             _state = State.Saving;
+            _savedAt = -1;
             Session.Message = "Saving the game...";
+        }
+
+        // Co-op stopped, whatever the transfer was doing.
+        public static void Cancel()
+        {
+            _state = State.Idle;
+            _outgoing.Clear();
+            _outData = _inData = null;
+        }
+
+        // The game ends its save request a moment before it closes the files, and also when it could not save.
+        static bool ReadSave(out byte[] main, out byte[] header)
+        {
+            main = header = null;
+            try { main = File.ReadAllBytes(Path("")); header = File.ReadAllBytes(Path(".dat")); }
+            catch (IOException) { return false; }
+            return main.Length > 0 && header.Length > 0;
         }
 
         public static void Update()
@@ -48,7 +71,12 @@ namespace DinoCoop
             if (_state == State.Saving && _saveQuery.IsEmptyIgnoreFilter)
             {
                 // save finished: [len of main file][main file][header .dat]
-                byte[] main = File.ReadAllBytes(Path("")), header = File.ReadAllBytes(Path(".dat"));
+                if (_savedAt < 0) _savedAt = UnityEngine.Time.realtimeSinceStartup;
+                if (!ReadSave(out var main, out var header))
+                {
+                    if (UnityEngine.Time.realtimeSinceStartup - _savedAt > 5f) Session.Stop("the game could not be saved");
+                    return;
+                }
                 _outData = new byte[main.Length + header.Length];
                 Buffer.BlockCopy(main, 0, _outData, 0, main.Length);
                 Buffer.BlockCopy(header, 0, _outData, main.Length, header.Length);

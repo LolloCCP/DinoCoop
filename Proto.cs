@@ -22,11 +22,12 @@ namespace DinoCoop
         public static void SendFileBegin(uint seed, int rate, int saveLen, int total) { var w = Begin(Msg.FileBegin); w.Write(seed); w.Write(rate); w.Write(saveLen); w.Write(total); Flush(); }
         public static void SendFileChunk(int offset, byte[] data, int len) { var w = Begin(Msg.FileChunk); w.Write(offset); w.Write(len); w.Write(data, offset, len); Flush(); }
         public static void SendStop(string why) { var w = Begin(Msg.Stop); w.Write(why); Flush(); }
-        public static void SendHash(int tick, ulong h) { var w = Begin(Msg.Hash); w.Write(tick); w.Write(h); Flush(); }
+        public static void SendHash(int tick, ulong h) { var w = Begin(Msg.Hash); w.Write(Session.Seed); w.Write(tick); w.Write(h); Flush(); }
 
         public static void SendTick(int tick, TickInput t)
         {
             var w = Begin(Msg.Tick);
+            w.Write(Session.Seed);
             w.Write(tick);
             w.Write((ushort)t.Cmds.Count);
             foreach (var c in t.Cmds) { w.Write(c.Type); w.Write(c.Param); }
@@ -66,10 +67,12 @@ namespace DinoCoop
             switch ((Msg)r.ReadByte())
             {
                 case Msg.Hello:
+                {
+                    bool first = PeerVersion == null;
                     PeerVersion = r.ReadString() + " / game " + r.ReadString();
-                    if (!Net.IsHost) return;
-                    SendHello(); // answer so both sides know each other's versions
+                    if (Net.IsHost || first) SendHello(); // answer so both sides know each other's versions
                     break;
+                }
                 case Msg.FileBegin:
                     if (Net.IsHost) return; // only the host's game is ever loaded
                     Transfer.OnFileBegin(r.ReadUInt32(), r.ReadInt32(), r.ReadInt32(), r.ReadInt32());
@@ -82,8 +85,9 @@ namespace DinoCoop
                     break;
                 }
                 case Msg.Stop: Session.Stop("partner: " + r.ReadString()); break;
-                case Msg.Hash: Session.OnRemoteHash(r.ReadInt32(), r.ReadUInt64()); break;
-                case Msg.Tick: { int tick = r.ReadInt32(); Session.OnRemoteTick(tick, ReadTick(r)); break; }
+                // the seed tells late packets of the game before a resync apart
+                case Msg.Hash: if (r.ReadUInt32() == Session.Seed) Session.OnRemoteHash(r.ReadInt32(), r.ReadUInt64()); break;
+                case Msg.Tick: if (r.ReadUInt32() == Session.Seed) { int tick = r.ReadInt32(); Session.OnRemoteTick(tick, ReadTick(r)); } break;
             }
         }
 
